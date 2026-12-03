@@ -59,6 +59,35 @@ URIs, a signature's `/SubFilter` and `/M`, font names) go into proto
 `string` fields as valid UTF-8: well-formed UTF-8 passes through, and each
 byte of an ill-formed sequence is read as Latin-1 (`src/utf8.*`).
 
+Text the cells cannot carry is counted in `ParseTrailer.warnings`, one
+`PDF_FAMILY_TEXT_CELLS` warning per page and kind: glyphs PDFium could not
+map to Unicode (no ToUnicode entry, no glyph name) that read as a control
+code and split the word, characters whose cell text is only their raw
+character code, and words with no character box. PDFium's own line-break
+hyphen stays U+FFFE inside its cell; a glyph a font draws at character
+code 2 is not taken for one.
+
+What the other families leave out is said the same way, in the family and
+on the page it is about:
+
+- an image or a page thumbnail whose samples PDFium cannot decode (the
+  image stays listed with no `image`, and no thumbnail is sent or counted);
+- an attachment whose bytes were asked for and whose file specification
+  holds no embedded stream, one whose bytes PDFium reported and could not
+  read, and an entry of the embedded files tree PDFium cannot open (an
+  empty embedded file is `size_bytes` 0 and no warning);
+- outline items below level 65, the deepest the walk follows;
+- form XObjects nested more than 40 forms deep: PDFium reads no content
+  there, so text, images, shapes and fonts drawn below that are missing,
+  and each of those families that was asked for gets the warning;
+- marked content of a tagged page that no returned structure element owns:
+  PDFium leaves out structure nested more than 32 levels below the root
+  without a word, and a damaged parent tree loses elements the same way;
+- annotations with no `/Subtype`, and `/Annots` entries PDFium cannot open.
+
+An annotation's `subtype_raw` is the document's own `/Subtype` name, also
+for a subtype PDFium has no number for (its `kind` is then unspecified).
+
 Each worker also runs under an address-space limit,
 `GRPC_PDFIUM_WORKER_MAX_BYTES` (bytes; default 3 GiB, 0 turns it off,
 otherwise at least 256 MiB), with core dumps off. PDFium decodes a stream
@@ -120,7 +149,10 @@ cmake -S . -B build -DPDF_PROTO_LOCAL_DIR=/path/to/gRParse/backends
 GRPC_PDFIUM_PORT=50100 ./build/grpc_pdfium   # env override
 ```
 
-Health and server reflection are enabled; `Probe`, `Parse`, `Render`, and
+Health and server reflection are enabled. The health service follows the
+worker pool: it answers `NOT_SERVING` while the text role or the render role
+has no worker up, and the front exits at startup, before it binds, when a
+worker cannot be started. `Probe`, `Parse`, `Render`, and
 `GetServiceInfo` are the service surface. `GetServiceInfo` reports the
 backend identity (`backend_name` and `engine_version` are the same strings
 `Probe` reports), the build version (the image tag in Docker builds, a

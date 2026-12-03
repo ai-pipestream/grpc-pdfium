@@ -7,6 +7,9 @@
 // font-names.pdf font names that are not valid UTF-8, and byte-strings.pdf
 // link and outline URIs and signature fields that are not valid UTF-8.
 
+#include <sys/wait.h>
+#include <unistd.h>
+
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -20,6 +23,7 @@
 #include <grpcpp/grpcpp.h>
 
 #include "page_space.h"
+#include "parse_stream_checks.h"
 #include "pdf_backend_service_impl.h"
 #include "pdfium_engine.h"
 #include "sha256.h"
@@ -45,6 +49,86 @@ std::string ReadFile(const std::string& path) {
   return buf.str();
 }
 
+// Writes numbered objects into a PDF with a classic cross-reference table.
+std::string AssemblePdf(const std::vector<std::string>& objects) {
+  std::string out = "%PDF-1.7\n";
+  std::vector<size_t> offsets;
+  for (size_t i = 0; i < objects.size(); ++i) {
+    offsets.push_back(out.size());
+    out += std::to_string(i + 1) + " 0 obj\n" + objects[i] + "\nendobj\n";
+  }
+  const size_t xref = out.size();
+  out += "xref\n0 " + std::to_string(objects.size() + 1) +
+         "\n0000000000 65535 f \n";
+  for (size_t offset : offsets) {
+    char line[32];
+    std::snprintf(line, sizeof(line), "%010zu 00000 n \n", offset);
+    out += line;
+  }
+  out += "trailer\n<< /Size " + std::to_string(objects.size() + 1) +
+         " /Root 1 0 R >>\nstartxref\n" + std::to_string(xref) + "\n%%EOF\n";
+  return out;
+}
+
+// One blank page and an outline whose sibling chain is a loop: item A's
+// /Next is B and B's /Next is A again, and A's /First is A itself. A
+// walker that follows /Next and /First without remembering what it has
+// seen never finishes.
+std::string OutlineCyclePdf() {
+  return AssemblePdf({
+      "<< /Type /Catalog /Pages 2 0 R /Outlines 4 0 R >>",
+      "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
+      "<< /Type /Outlines /First 5 0 R /Last 6 0 R /Count 2 >>",
+      "<< /Title (A) /Parent 4 0 R /Next 6 0 R /First 5 0 R /Last 5 0 R "
+      "/Count 1 >>",
+      "<< /Title (B) /Parent 4 0 R /Prev 5 0 R /Next 5 0 R >>",
+  });
+}
+
+// Parses the outline of pdf in a child process and reports how many roots
+// it produced, or -1 when the child did not finish within the limit. The
+// child runs the engine directly, before this process starts a server, so
+// a walk that never ends costs the child alone: its alarm ends it.
+int OutlineRootsInChild(const std::string& pdf, unsigned limit_seconds) {
+  const pid_t child = fork();
+  if (child == 0) {
+    alarm(limit_seconds);
+    grpc_pdfium::PdfiumEngine::InitProcess();
+    pdfv1::ParseRequest request;
+    request.mutable_document()->set_data(pdf);
+    request.add_families(pdfv1::PDF_FAMILY_OUTLINE);
+    int roots = 0;
+    grpc_pdfium::PdfiumEngine::Parse(request, [&roots](const pdfv1::ParseResponse& msg) {
+      if (msg.has_outline()) roots = msg.outline().roots_size();
+      return true;
+    });
+    _exit(roots >= 0 && roots < 100 ? roots : 100);
+  }
+  if (child < 0) return -1;
+  int status = 0;
+  if (waitpid(child, &status, 0) != child || !WIFEXITED(status)) return -1;
+  return WEXITSTATUS(status);
+}
+
+// A page tree whose /Count says 3 while it holds one page: PDFium reports
+// three pages and loads only page 0. Two spare objects keep the count
+// under the number of objects.
+std::string MissingPagesPdf() {
+  const std::string content = "BT /F1 24 Tf 72 700 Td (Hello) Tj ET";
+  return AssemblePdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Kids [3 0 R] /Count 3 >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+      "/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+      "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+      "<< /Length " + std::to_string(content.size()) + " >>\nstream\n" +
+          content + "\nendstream",
+      "<< >>",
+      "<< >>",
+  });
+}
+
 pdfv1::FamilySupport SupportOf(const pdfv1::BackendCapabilities& caps,
                                pdfv1::PdfFamily family) {
   for (const auto& f : caps.families()) {
@@ -52,6 +136,171 @@ pdfv1::FamilySupport SupportOf(const pdfv1::BackendCapabilities& caps,
   }
   return pdfv1::FAMILY_SUPPORT_UNSPECIFIED;
 }
+
+// Two pages, plus a page object (10) that is in no page tree, the way a
+// file looks after pages were extracted from a larger one. The outline has
+// item "Gone" pointing at the orphan and item "Kept" pointing at page 1.
+// Page 0 carries four links: a GoTo action to the orphan, a direct /Dest
+// to the orphan, a /Dest naming page number 7 of a two-page file, and a
+// GoTo action to page 1.
+std::string DanglingDestinationsPdf() {
+  return AssemblePdf({
+      "<< /Type /Catalog /Pages 2 0 R /Outlines 5 0 R >>",
+      "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+      "/Annots [8 0 R 9 0 R 11 0 R 12 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
+      "<< /Type /Outlines /First 6 0 R /Last 7 0 R /Count 2 >>",
+      "<< /Title (Gone) /Parent 5 0 R /Next 7 0 R "
+      "/Dest [10 0 R /XYZ 10 20 0] >>",
+      "<< /Title (Kept) /Parent 5 0 R /Prev 6 0 R "
+      "/Dest [4 0 R /XYZ 30 40 0] >>",
+      "<< /Type /Annot /Subtype /Link /Rect [10 10 50 30] "
+      "/A << /S /GoTo /D [10 0 R /Fit] >> >>",
+      "<< /Type /Annot /Subtype /Link /Rect [10 40 50 60] "
+      "/Dest [10 0 R /Fit] >>",
+      "<< /Type /Page /MediaBox [0 0 612 792] >>",
+      "<< /Type /Annot /Subtype /Link /Rect [10 70 50 90] /Dest [7 /Fit] >>",
+      "<< /Type /Annot /Subtype /Link /Rect [10 100 50 120] "
+      "/A << /S /GoTo /D [4 0 R /XYZ 30 40 0] >> >>",
+  });
+}
+
+
+std::string StreamObject(const std::string& dict, const std::string& data) {
+  return "<< " + dict + " /Length " + std::to_string(data.size()) +
+         " >>\nstream\n" + data + "\nendstream";
+}
+
+// One page that draws image /Im1 and has a /Thumb. Both are DCT streams
+// that hold no JPEG, so PDFium lists the image and has no pixels for
+// either.
+std::string UndecodableImagesPdf() {
+  const std::string image =
+      "/Type /XObject /Subtype /Image /Width 4 /Height 4 "
+      "/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode";
+  return AssemblePdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+      "/Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R "
+      "/Thumb 6 0 R >>",
+      StreamObject("", "q 100 0 0 100 50 50 cm /Im1 Do Q"),
+      StreamObject(image, "this is not a JPEG"),
+      StreamObject(image, "neither is this one"),
+  });
+}
+
+// Three entries in the embedded files name tree: a file specification with
+// no embedded stream (it names an external file), a reference to an object
+// the file does not hold, and a file whose stream is empty.
+std::string AttachmentsWithoutDataPdf() {
+  return AssemblePdf({
+      "<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names "
+      "[(empty.txt) 5 0 R (external.txt) 4 0 R (gone.txt) 99 0 R] >> >> >>",
+      "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
+      "<< /Type /Filespec /F (external.txt) /UF (external.txt) >>",
+      "<< /Type /Filespec /F (empty.txt) /UF (empty.txt) "
+      "/EF << /F 6 0 R >> >>",
+      StreamObject("/Type /EmbeddedFile", ""),
+  });
+}
+
+// An outline that is one chain: every item is the only child of the one
+// before it, levels items deep.
+std::string DeepOutlinePdf(int levels) {
+  std::vector<std::string> objects = {
+      "<< /Type /Catalog /Pages 2 0 R /Outlines 4 0 R >>",
+      "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
+      "<< /Type /Outlines /First 5 0 R /Last 5 0 R /Count 1 >>",
+  };
+  for (int i = 0; i < levels; ++i) {
+    const int self = 5 + i;
+    std::string item = "<< /Title (L" + std::to_string(i) + ") /Parent " +
+                       std::to_string(self - 1) + " 0 R";
+    if (i + 1 < levels) {
+      const std::string child = std::to_string(self + 1) + " 0 R";
+      item += " /First " + child + " /Last " + child + " /Count 1";
+    }
+    objects.push_back(item + " >>");
+  }
+  return AssemblePdf(objects);
+}
+
+// One page that draws form /F0, which draws /F1, and so on, levels forms
+// deep; the innermost draws a 1x1 gray image.
+std::string NestedFormsPdf(int levels) {
+  std::vector<std::string> objects = {
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+      "/Resources << /XObject << /F0 6 0 R >> >> /Contents 4 0 R >>",
+      StreamObject("", "q /F0 Do Q"),
+      StreamObject("/Type /XObject /Subtype /Image /Width 1 /Height 1 "
+                   "/ColorSpace /DeviceGray /BitsPerComponent 8",
+                   "\x80"),
+  };
+  for (int i = 0; i < levels; ++i) {
+    const bool last = i + 1 == levels;
+    const std::string name = last ? "Im1" : "F" + std::to_string(i + 1);
+    const std::string target = std::to_string(last ? 5 : 7 + i) + " 0 R";
+    objects.push_back(StreamObject(
+        "/Type /XObject /Subtype /Form /BBox [0 0 612 792] "
+        "/Resources << /XObject << /" + name + " " + target + " >> >>",
+        last ? "q 10 0 0 10 20 20 cm /Im1 Do Q" : "q /" + name + " Do Q"));
+  }
+  return AssemblePdf(objects);
+}
+
+// A tagged page whose one marked-content run belongs to the innermost of
+// levels structure elements nested one inside the other.
+std::string DeepStructTreePdf(int levels) {
+  const std::string content =
+      "/P << /MCID 0 >> BDC BT /F1 12 Tf 72 700 Td (Deep) Tj ET EMC";
+  const int first = 8;
+  std::vector<std::string> objects = {
+      "<< /Type /Catalog /Pages 2 0 R /MarkInfo << /Marked true >> "
+      "/StructTreeRoot 6 0 R >>",
+      "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+      "/Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R "
+      "/StructParents 0 >>",
+      StreamObject("", content),
+      "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+      "<< /Type /StructTreeRoot /K " + std::to_string(first) +
+          " 0 R /ParentTree 7 0 R >>",
+      "<< /Nums [0 [" + std::to_string(first + levels - 1) + " 0 R]] >>",
+  };
+  for (int i = 0; i < levels; ++i) {
+    const int self = first + i;
+    const std::string parent = std::to_string(i == 0 ? 6 : self - 1) + " 0 R";
+    const bool last = i + 1 == levels;
+    objects.push_back("<< /Type /StructElem /S /" +
+                      std::string(last ? "P" : "Sect") + " /P " + parent +
+                      " /Pg 3 0 R /K " +
+                      (last ? std::string("0")
+                            : std::to_string(self + 1) + " 0 R") +
+                      " >>");
+  }
+  return AssemblePdf(objects);
+}
+
+// One page with three annotations: a subtype PDFium has no number for, one
+// it does, and one with no /Subtype at all.
+std::string AnnotationSubtypesPdf() {
+  return AssemblePdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+      "/Annots [4 0 R 5 0 R 6 0 R] >>",
+      "<< /Type /Annot /Subtype /Projection /Rect [10 10 50 30] >>",
+      "<< /Type /Annot /Subtype /Square /Rect [10 40 50 60] >>",
+      "<< /Type /Annot /Rect [10 70 50 90] >>",
+  });
+}
+
 
 struct ParsedStream {
   pdfv1::ParseHeader header;
@@ -69,6 +318,23 @@ struct ParsedStream {
   std::vector<pdfv1::EmbeddedFont> embedded_fonts;
   std::vector<pdfv1::FontRef> fonts;
   std::map<int, uint64_t> counts;
+  std::vector<pdfv1::ParseWarning> warnings;
+
+  // Warnings of one family whose message holds text; page -1 means the
+  // warning names no page.
+  int Warned(pdfv1::PdfFamily family, int page, const char* text) const {
+    int found = 0;
+    for (const auto& w : warnings) {
+      if (w.family() != family) continue;
+      if (page < 0 ? w.has_page_index()
+                   : !w.has_page_index() ||
+                         w.page_index() != static_cast<uint32_t>(page)) {
+        continue;
+      }
+      if (w.message().find(text) != std::string::npos) ++found;
+    }
+    return found;
+  }
 };
 
 ParsedStream ParseAll(pdfv1::PdfBackendService::Stub* stub,
@@ -121,6 +387,9 @@ ParsedStream ParseAll(pdfv1::PdfBackendService::Stub* stub,
         for (const auto& c : msg.trailer().counts()) {
           out.counts[c.family()] = c.count();
         }
+        for (const auto& w : msg.trailer().warnings()) {
+          out.warnings.push_back(w);
+        }
         break;
       default: break;
     }
@@ -146,10 +415,21 @@ int main(int argc, char** argv) {
   const std::string huge_image = ReadFile(dir + "/huge-image.pdf");
   const std::string font_names = ReadFile(dir + "/font-names.pdf");
   const std::string byte_strings = ReadFile(dir + "/byte-strings.pdf");
+  const std::string control_glyphs = ReadFile(dir + "/control-glyphs.pdf");
   Check(!rich.empty() && !signed_doc.empty() && !enc_open.empty() &&
             !enc_locked.empty() && !page_tree.empty() && !form_xobject.empty() &&
-            !huge_image.empty() && !font_names.empty() && !byte_strings.empty(),
+            !huge_image.empty() && !font_names.empty() && !byte_strings.empty() && !control_glyphs.empty(),
         "fixtures read");
+
+  // An outline whose /Next chain loops (A -> B -> A) and whose item A
+  // names itself as its own /First: the walk visits each item once, so the
+  // outline comes back with its two roots and nothing under A, instead of
+  // growing until the process runs out of memory. Run before the server
+  // starts, in a child the alarm cuts short.
+  {
+    const int roots = OutlineRootsInChild(OutlineCyclePdf(), 20);
+    Check(roots == 2, "an outline with a sibling loop lists each item once");
+  }
 
   // ValidUtf8: well-formed UTF-8 passes through; each byte of an
   // ill-formed sequence (a GBK name, a truncated sequence, an overlong
@@ -737,6 +1017,60 @@ int main(int argc, char** argv) {
     grpc_pdfium::PdfiumEngine::SetProgressHook(nullptr);
   }
 
+  // A link or bookmark whose destination names no page of the document is
+  // never reported as a jump to page 0. The bookmark keeps its title with
+  // no destination, the link is not emitted (the contract: a link the
+  // engine cannot type is not emitted), and the trailer says how many of
+  // each were found.
+  {
+    grpc::ClientContext ctx;
+    pdfv1::ParseRequest request;
+    request.mutable_document()->set_data(DanglingDestinationsPdf());
+    auto reader = stub->Parse(&ctx, request);
+    pdfv1::ParseResponse msg;
+    pdfv1::OutlineChunk outline;
+    std::vector<pdfv1::PageChunk> pages;
+    pdfv1::ParseTrailer trailer;
+    while (reader->Read(&msg)) {
+      if (msg.has_outline()) outline = msg.outline();
+      if (msg.has_page()) pages.push_back(msg.page());
+      if (msg.has_trailer()) trailer = msg.trailer();
+    }
+    Check(reader->Finish().ok(), "dangling destinations: Parse finishes OK");
+    Check(outline.roots_size() == 2 && outline.roots(0).title() == "Gone" &&
+              outline.roots(1).title() == "Kept",
+          "dangling destinations: both bookmarks are listed");
+    Check(outline.roots_size() == 2 && !outline.roots(0).has_destination() &&
+              !outline.roots(0).has_uri(),
+          "dangling destinations: a bookmark to a missing page has no destination");
+    Check(outline.roots_size() == 2 && outline.roots(1).has_destination() &&
+              outline.roots(1).destination().page_index() == 1 &&
+              outline.roots(1).destination().x() == 30,
+          "dangling destinations: a bookmark to a real page keeps its destination");
+    Check(pages.size() == 2 && pages[0].hyperlinks_size() == 1 &&
+              pages[0].hyperlinks(0).has_destination() &&
+              pages[0].hyperlinks(0).destination().page_index() == 1 &&
+              pages[0].hyperlinks(0).bbox().y0() == 100,
+          "dangling destinations: only the link to a real page is emitted");
+    int outline_warnings = 0;
+    int link_warnings = 0;
+    for (const auto& w : trailer.warnings()) {
+      if (!w.has_family() || w.message().empty()) continue;
+      if (w.family() == pdfv1::PDF_FAMILY_OUTLINE && !w.has_page_index() &&
+          w.message().rfind("1 ", 0) == 0) {
+        ++outline_warnings;
+      }
+      if (w.family() == pdfv1::PDF_FAMILY_HYPERLINKS && w.has_page_index() &&
+          w.page_index() == 0 && w.message().rfind("3 ", 0) == 0) {
+        ++link_warnings;
+      }
+    }
+    Check(outline_warnings == 1,
+          "dangling destinations: one outline warning counts the bookmark");
+    Check(link_warnings == 1,
+          "dangling destinations: one page warning counts the three links");
+  }
+
   // form-xobject.pdf: text drawn with 3 Tr is the invisible OCR underlay,
   // and the cells say so; text inside a Form XObject is a cell too.
   {
@@ -846,6 +1180,102 @@ int main(int argc, char** argv) {
           "the trailer warns about the left-out image data");
   }
 
+  // control-glyphs.pdf: GetText leaves out some of the control-code glyphs
+  // drawn above the caption, so its string is shorter than the character
+  // count. Each cell is read per character index: "Round-wise" keeps its
+  // own box at y 500, not one up among the glyphs at y 600.
+  {
+    ParsedStream s = ParseAll(stub.get(), control_glyphs, false);
+    const pdfv1::TextCell* word = nullptr;
+    for (const auto& cell : s.page.text_cells()) {
+      if (cell.text() == "Round-wise") word = &cell;
+    }
+    Check(word != nullptr, "control-glyphs: the caption word is a cell");
+    if (word != nullptr) {
+      const double low = std::min(word->bbox().y0(), word->bbox().y1());
+      const double high = std::max(word->bbox().y0(), word->bbox().y1());
+      Check(low > 490 && high < 520, "control-glyphs: the caption word keeps its own box");
+      Check(word->font_size() > 9.5 && word->font_size() < 10.5,
+            "control-glyphs: the caption word keeps its own font size");
+    }
+    bool hyphenated = false;
+    for (const auto& cell : s.page.text_cells()) {
+      if (cell.text() == "selec\xEF\xBF\xBEtion") hyphenated = true;
+    }
+    Check(hyphenated, "control-glyphs: a line-break hyphen stays U+FFFE inside one cell");
+  }
+
+  // Render draws form widgets unless the request omits annotations. In
+  // rich.pdf the check box at [300 250 315 265] shows its /Yes appearance
+  // (a filled 9 pt square) and the text field at [300 300 450 320] holds
+  // "Jordan Example" with no appearance stream, which the engine writes
+  // from the value. FPDF_RenderPageBitmap alone draws neither, so a filled
+  // form came back with empty fields.
+  {
+    struct Raster {
+      grpc::Status status;
+      pdfv1::PageRaster raster;
+    };
+    auto render = [&stub, &rich](pdfv1::PixelFormat format, bool omit) {
+      grpc::ClientContext ctx;
+      pdfv1::RenderRequest request;
+      request.mutable_document()->set_data(rich);
+      request.set_dpi(72.0);
+      request.set_pixel_format(format);
+      request.set_omit_annotations(omit);
+      auto reader = stub->Render(&ctx, request);
+      pdfv1::RenderResponse message;
+      Raster out;
+      while (reader->Read(&message)) {
+        if (message.has_raster()) out.raster = message.raster();
+      }
+      out.status = reader->Finish();
+      return out;
+    };
+    // Dark pixels inside a rectangle given in page points (origin bottom
+    // left), on a 72 dpi raster of the 612 x 792 page.
+    auto ink = [](const pdfv1::PageRaster& raster, int x0, int y0, int x1,
+                  int y1) {
+      const int channels = raster.pixel_format() == pdfv1::PIXEL_FORMAT_GRAY8 ? 1 : 3;
+      const int height = static_cast<int>(raster.height_px());
+      int dark = 0;
+      for (int y = height - y1; y < height - y0; ++y) {
+        for (int x = x0; x < x1; ++x) {
+          const size_t at = static_cast<size_t>(y) * raster.stride_bytes() +
+                            static_cast<size_t>(x) * channels;
+          if (at + channels > raster.pixels().size()) return -1;
+          for (int c = 0; c < channels; ++c) {
+            if (static_cast<unsigned char>(raster.pixels()[at + c]) < 128) {
+              ++dark;
+              break;
+            }
+          }
+        }
+      }
+      return dark;
+    };
+    for (const pdfv1::PixelFormat format :
+         {pdfv1::PIXEL_FORMAT_BGR8, pdfv1::PIXEL_FORMAT_GRAY8}) {
+      const Raster drawn = render(format, false);
+      Check(drawn.status.ok() && drawn.raster.width_px() == 612 &&
+                drawn.raster.height_px() == 792,
+            "form render: the page rasterizes at 72 dpi");
+      Check(ink(drawn.raster, 300, 250, 315, 265) >= 60,
+            "form render: the checked box is drawn");
+      Check(ink(drawn.raster, 300, 300, 450, 320) >= 100,
+            "form render: the text field's value is drawn");
+      // No field highlight or border is painted over the page: the corner
+      // of the text field stays the background colour.
+      Check(ink(drawn.raster, 440, 302, 448, 304) == 0,
+            "form render: an empty part of the field stays background");
+      const Raster omitted = render(format, true);
+      Check(omitted.status.ok() &&
+                ink(omitted.raster, 300, 250, 315, 265) == 0 &&
+                ink(omitted.raster, 300, 300, 450, 320) == 0,
+            "form render: omit_annotations leaves the widgets out");
+    }
+  }
+
   // signed.pdf: the signature family delivers what is stored.
   {
     ParsedStream s = ParseAll(stub.get(), signed_doc, false);
@@ -923,6 +1353,262 @@ int main(int argc, char** argv) {
     Check(render(enc_locked, "secret", &first, &messages).ok() && messages == 1 &&
               first.has_raster() && !first.has_head(),
           "locked Render with the password rasterizes");
+  }
+
+  // Pages the document counts but PDFium cannot load are never left out
+  // without a word. Parse lists the pages that loaded, counts those, and
+  // names each missing one in a page-inventory warning (again on a second
+  // call, when the inventory comes from the worker's cache). Render of a
+  // range that holds such a page fails INTERNAL after the rasters before
+  // it, and over ParseStream the request ends ENGINE_ERROR.
+  {
+    const std::string missing = MissingPagesPdf();
+    const std::string missing_sha = grpc_pdfium::Sha256Hex(missing);
+    for (int round = 0; round < 2; ++round) {
+      grpc::ClientContext ctx;
+      pdfv1::ParseRequest request;
+      request.mutable_document()->set_data(missing);
+      request.mutable_document()->set_sha256(missing_sha);
+      auto reader = stub->Parse(&ctx, request);
+      pdfv1::ParseResponse msg;
+      pdfv1::ParseHeader header;
+      pdfv1::ParseTrailer trailer;
+      std::vector<uint32_t> chunks;
+      while (reader->Read(&msg)) {
+        if (msg.has_header()) header = msg.header();
+        if (msg.has_page()) chunks.push_back(msg.page().page_index());
+        if (msg.has_trailer()) trailer = msg.trailer();
+      }
+      Check(reader->Finish().ok(), "missing pages: Parse finishes OK");
+      Check(header.capabilities().load_status() == pdfv1::LOAD_STATUS_OK &&
+                header.capabilities().page_count() == 3,
+            "missing pages: the document loads and counts three pages");
+      Check(header.pages_size() == 1 && header.pages(0).page_index() == 0,
+            "missing pages: the inventory lists only the page that loads");
+      Check(chunks == std::vector<uint32_t>{0},
+            "missing pages: one page chunk, for page 0");
+      uint64_t inventory_count = 99;
+      for (const auto& c : trailer.counts()) {
+        if (c.family() == pdfv1::PDF_FAMILY_PAGE_INVENTORY) {
+          inventory_count = c.count();
+        }
+      }
+      Check(inventory_count == 1,
+            "missing pages: the trailer counts the pages listed, not /Count");
+      std::vector<uint32_t> warned;
+      for (const auto& w : trailer.warnings()) {
+        if (w.has_family() && w.family() == pdfv1::PDF_FAMILY_PAGE_INVENTORY &&
+            w.has_page_index() && !w.message().empty()) {
+          warned.push_back(w.page_index());
+        }
+      }
+      Check(warned == std::vector<uint32_t>({1, 2}),
+            round == 0
+                ? "missing pages: one inventory warning per page that did not load"
+                : "missing pages: the warnings come back with a cached inventory");
+    }
+
+    auto render = [&stub, &missing](uint32_t begin, uint32_t end, int* rasters) {
+      grpc::ClientContext ctx;
+      pdfv1::RenderRequest request;
+      request.mutable_document()->set_data(missing);
+      request.set_dpi(36.0);
+      request.mutable_pages()->set_begin(begin);
+      request.mutable_pages()->set_end(end);
+      auto reader = stub->Render(&ctx, request);
+      pdfv1::RenderResponse message;
+      *rasters = 0;
+      while (reader->Read(&message)) {
+        if (message.has_raster()) ++*rasters;
+      }
+      return reader->Finish();
+    };
+    int rasters = 0;
+    Check(render(0, 1, &rasters).ok() && rasters == 1,
+          "missing pages: Render of the page that loads is OK");
+    grpc::Status status = render(0, 3, &rasters);
+    Check(status.error_code() == grpc::StatusCode::INTERNAL && rasters == 1,
+          "missing pages: Render fails INTERNAL at the first page it cannot load");
+    Check(status.error_message().find("page 1") != std::string::npos,
+          "missing pages: the Render status names the page");
+    status = render(2, 3, &rasters);
+    Check(status.error_code() == grpc::StatusCode::INTERNAL && rasters == 0,
+          "missing pages: Render of only a missing page is INTERNAL, not an empty OK");
+
+    namespace psc = parse_stream_checks;
+    pdfv1::ParseStreamOpen open;
+    open.add_families(pdfv1::PDF_FAMILY_TEXT_CELLS);
+    open.set_sha256(missing_sha);
+    open.set_declared_size(missing.size());
+    pdfv1::ParseStreamRequest render_all = psc::RenderMessage(7, 36.0);
+    render_all.mutable_render()->mutable_pages()->set_end(3);
+    const psc::StreamRun run =
+        psc::Run(stub.get(), psc::Upload(open, missing, missing.size(),
+                                         {{0, render_all}}));
+    Check(run.status.ok(), "missing pages: the ParseStream itself finishes OK");
+    Check(run.DoneOf(7) != nullptr &&
+              run.DoneOf(7)->outcome() == pdfv1::REQUEST_OUTCOME_ENGINE_ERROR,
+          "missing pages: a ParseStream render over a missing page ends ENGINE_ERROR");
+    Check(run.RenderOf(7).size() == 1,
+          "missing pages: the raster before the missing page was sent");
+  }
+
+  // A placed image and a thumbnail PDFium cannot decode: each is said, and
+  // neither leaves an empty EncodedImage behind.
+  {
+    const ParsedStream s = ParseAll(stub.get(), UndecodableImagesPdf(), true);
+    Check(s.has_page && s.page.images_size() == 1,
+          "undecodable image: the placed image is still listed");
+    Check(s.page.images_size() == 1 && !s.page.images(0).has_image(),
+          "undecodable image: no empty EncodedImage is sent for it");
+    Check(s.Warned(pdfv1::PDF_FAMILY_PLACED_IMAGES, 0, "could not decode") == 1,
+          "undecodable image: one warning names the page and the family");
+    Check(!s.page.has_thumbnail(),
+          "undecodable thumbnail: no empty EncodedImage is sent for it");
+    Check(s.Warned(pdfv1::PDF_FAMILY_THUMBNAILS, 0, "could not decode") == 1,
+          "undecodable thumbnail: one warning names the page and the family");
+    auto count = s.counts.find(pdfv1::PDF_FAMILY_THUMBNAILS);
+    Check(count == s.counts.end() || count->second == 0,
+          "undecodable thumbnail: it is not counted as sent");
+    const ParsedStream rich_heavy = ParseAll(stub.get(), rich, true);
+    Check(rich_heavy.Warned(pdfv1::PDF_FAMILY_THUMBNAILS, 0, "") == 0 &&
+              rich_heavy.Warned(pdfv1::PDF_FAMILY_PLACED_IMAGES, 0, "") == 0,
+          "a page with no thumbnail and readable images gets neither warning");
+  }
+
+  // Attachments whose bytes cannot be had: said when the bytes were asked
+  // for, and an entry PDFium cannot open is said either way.
+  {
+    const std::string pdf = AttachmentsWithoutDataPdf();
+    const ParsedStream heavy = ParseAll(stub.get(), pdf, true);
+    Check(heavy.attachments.size() == 2,
+          "attachments without data: the two PDFium can open are listed");
+    Check(heavy.Warned(pdfv1::PDF_FAMILY_ATTACHMENTS, -1, "external.txt") == 1,
+          "attachments without data: a file with no embedded stream is said");
+    Check(heavy.Warned(pdfv1::PDF_FAMILY_ATTACHMENTS, -1, "3 of 3") == 1,
+          "attachments without data: an entry PDFium cannot open is said");
+    Check(heavy.warnings.size() == 2,
+          "attachments without data: an empty file is not a warning");
+    for (const auto& a : heavy.attachments) {
+      if (a.name() == "empty.txt") {
+        Check(a.has_size_bytes() && a.size_bytes() == 0 && a.data().empty(),
+              "attachments without data: an empty file reports size 0");
+      } else {
+        Check(!a.has_size_bytes() && a.data().empty(),
+              "attachments without data: a file with no stream has no size");
+      }
+    }
+    const ParsedStream light = ParseAll(stub.get(), pdf, false);
+    Check(light.attachments.size() == 2 && light.warnings.size() == 1 &&
+              light.Warned(pdfv1::PDF_FAMILY_ATTACHMENTS, -1, "3 of 3") == 1,
+          "attachments without data: a light Parse only says the entry it "
+          "could not open");
+  }
+
+  // The outline walk stops at a fixed depth; what it left out is said.
+  {
+    auto deepest = [](const pdfv1::OutlineChunk& outline) {
+      int levels = 0;
+      const pdfv1::OutlineNode* node =
+          outline.roots_size() > 0 ? &outline.roots(0) : nullptr;
+      while (node != nullptr) {
+        ++levels;
+        node = node->children_size() > 0 ? &node->children(0) : nullptr;
+      }
+      return levels;
+    };
+    const ParsedStream deep = ParseAll(stub.get(), DeepOutlinePdf(70), false);
+    Check(deepest(deep.outline) == 65, "deep outline: 65 levels are sent");
+    Check(deep.Warned(pdfv1::PDF_FAMILY_OUTLINE, -1, "level 65") == 1,
+          "deep outline: the cut is a warning");
+    const ParsedStream whole = ParseAll(stub.get(), DeepOutlinePdf(65), false);
+    Check(deepest(whole.outline) == 65 && whole.warnings.empty(),
+          "an outline that fits the depth limit gets no warning");
+  }
+
+  // Annotation subtypes are the document's own names.
+  {
+    const ParsedStream s = ParseAll(stub.get(), AnnotationSubtypesPdf(), false);
+    Check(s.page.annotations_size() == 3, "annotation subtypes: all three listed");
+    if (s.page.annotations_size() == 3) {
+      Check(s.page.annotations(0).subtype_raw() == "Projection" &&
+                s.page.annotations(0).kind() ==
+                    pdfv1::ANNOTATION_KIND_UNSPECIFIED,
+            "annotation subtypes: an unlisted subtype keeps its real name");
+      Check(s.page.annotations(1).subtype_raw() == "Square" &&
+                s.page.annotations(1).kind() == pdfv1::ANNOTATION_KIND_SQUARE,
+            "annotation subtypes: a listed subtype is unchanged");
+      Check(s.page.annotations(2).subtype_raw().empty(),
+            "annotation subtypes: no /Subtype is not given a made-up name");
+    }
+    Check(s.Warned(pdfv1::PDF_FAMILY_ANNOTATIONS, 0, "no /Subtype") == 1,
+          "annotation subtypes: a missing /Subtype is a warning");
+  }
+
+  // PDFium reads no content of a form XObject nested more than 40 forms
+  // deep and says nothing. The image the innermost form draws is then
+  // missing, and so is any text: every family the forms feed says so.
+  {
+    const ParsedStream whole = ParseAll(stub.get(), NestedFormsPdf(40), false);
+    Check(whole.page.images_size() == 1 && whole.warnings.empty(),
+          "nested forms: 40 levels are read whole, with no warning");
+    const ParsedStream cut = ParseAll(stub.get(), NestedFormsPdf(41), false);
+    Check(cut.page.images_size() == 0,
+          "nested forms: pdfium reads nothing below 40 levels");
+    for (pdfv1::PdfFamily family :
+         {pdfv1::PDF_FAMILY_TEXT_CELLS, pdfv1::PDF_FAMILY_PLACED_IMAGES,
+          pdfv1::PDF_FAMILY_VECTOR_SHAPES, pdfv1::PDF_FAMILY_FONTS}) {
+      Check(cut.Warned(family, 0, "more than 40 forms deep") == 1,
+            "nested forms: each family the unread form feeds gets a warning");
+    }
+    Check(cut.warnings.size() == 4,
+          "nested forms: no other family is warned about");
+
+    // Only the families that were asked for.
+    grpc::ClientContext ctx;
+    pdfv1::ParseRequest request;
+    request.mutable_document()->set_data(NestedFormsPdf(70));
+    request.add_families(pdfv1::PDF_FAMILY_TEXT_CELLS);
+    auto reader = stub->Parse(&ctx, request);
+    pdfv1::ParseResponse msg;
+    pdfv1::ParseTrailer trailer;
+    while (reader->Read(&msg)) {
+      if (msg.has_trailer()) trailer = msg.trailer();
+    }
+    Check(reader->Finish().ok(), "nested forms: text-only Parse OK");
+    Check(trailer.warnings_size() == 1 &&
+              trailer.warnings(0).family() == pdfv1::PDF_FAMILY_TEXT_CELLS &&
+              trailer.warnings(0).page_index() == 0,
+          "nested forms: a text-only Parse is told its text may be short");
+  }
+
+  // PDFium leaves out structure nested deeper than it follows and says
+  // nothing; the page's marked content with no element is how it shows.
+  {
+    auto depth_of = [](const pdfv1::StructTreeChunk& tree) {
+      int depth = 0;
+      const pdfv1::StructNode* node =
+          tree.roots_size() > 0 ? &tree.roots(0) : nullptr;
+      while (node != nullptr) {
+        ++depth;
+        node = node->children_size() > 0 ? &node->children(0) : nullptr;
+      }
+      return depth;
+    };
+    const ParsedStream whole = ParseAll(stub.get(), DeepStructTreePdf(33), false);
+    Check(depth_of(whole.struct_tree) == 33 && whole.warnings.empty(),
+          "deep structure: 33 levels arrive whole, with no warning");
+    const ParsedStream cut = ParseAll(stub.get(), DeepStructTreePdf(34), false);
+    Check(cut.struct_tree.roots_size() == 0,
+          "deep structure: pdfium returns nothing for 34 levels");
+    Check(cut.Warned(pdfv1::PDF_FAMILY_STRUCT_TREE, 0, "MCID 0") == 1 &&
+              cut.warnings.size() == 1,
+          "deep structure: the page's marked content with no element is a "
+          "warning");
+    const ParsedStream rich_light = ParseAll(stub.get(), rich, false);
+    Check(rich_light.Warned(pdfv1::PDF_FAMILY_STRUCT_TREE, 0, "") == 0,
+          "a tagged page whose marked content all has elements gets no "
+          "warning");
   }
 
   server->Shutdown();

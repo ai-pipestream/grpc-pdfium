@@ -18,7 +18,9 @@
 #include "fpdf_transformpage.h"
 #include "fpdfview.h"
 #include "page_space.h"
+#include "glyph_recovery.h"
 #include "pdfium_tier12.h"
+#include "word_breaks.h"
 
 namespace grpc_pdfium {
 
@@ -227,6 +229,32 @@ PageSpan SelectPages(bool has_range, const pdfv1::PageRange& range,
   return {static_cast<int>(begin), static_cast<int>(end)};
 }
 
+// A read-only form-fill environment over a loaded document: what PDFium
+// needs to read form fields and to draw widgets. A zeroed FPDF_FORMFILLINFO
+// carrying only the version is the setup with no callbacks. Declare it
+// after the LoadedDocument it is opened on, so it closes first.
+class ScopedFormEnvironment {
+ public:
+  ScopedFormEnvironment() {
+    std::memset(&info_, 0, sizeof(info_));
+    info_.version = 2;
+  }
+  ~ScopedFormEnvironment() {
+    if (handle_ != nullptr) FPDFDOC_ExitFormFillEnvironment(handle_);
+  }
+  ScopedFormEnvironment(const ScopedFormEnvironment&) = delete;
+  ScopedFormEnvironment& operator=(const ScopedFormEnvironment&) = delete;
+
+  void Open(FPDF_DOCUMENT doc) {
+    handle_ = FPDFDOC_InitFormFillEnvironment(doc, &info_);
+  }
+  FPDF_FORMHANDLE get() const { return handle_; }
+
+ private:
+  FPDF_FORMFILLINFO info_;
+  FPDF_FORMHANDLE handle_ = nullptr;
+};
+
 // Pages loaded in this process; see PdfiumEngine::PageLoads.
 uint64_t page_loads = 0;
 
@@ -337,6 +365,8 @@ void FillInventory(FPDF_DOCUMENT doc, const pdfv1::PdfDocument& document,
     }
   }
   const std::function<void()>& progress = ProgressHook();
+  // A page the document counts but PDFium cannot load is left out; Parse
+  // reads the gaps back with UnloadablePages and warns about each.
   for (int i = 0; i < page_count; ++i) {
     ScopedPage page(doc, i);
     if (page.get() != nullptr) FillPageInfo(page.get(), i, pages->Add());
@@ -347,46 +377,164 @@ void FillInventory(FPDF_DOCUMENT doc, const pdfv1::PdfDocument& document,
   }
 }
 
+// The page indices below page_count the inventory does not list: the pages
+// that did not load when it was built. Read from the inventory itself, so
+// a cached one names the same pages as the one just built.
+std::vector<int> UnloadablePages(const InventoryCache::Pages& pages,
+                                 int page_count) {
+  std::vector<bool> listed(static_cast<size_t>(std::max(page_count, 0)));
+  for (const auto& page : pages) {
+    if (page.page_index() < listed.size()) listed[page.page_index()] = true;
+  }
+  std::vector<int> missing;
+  for (size_t i = 0; i < listed.size(); ++i) {
+    if (!listed[i]) missing.push_back(static_cast<int>(i));
+  }
+  return missing;
+}
+
+void WarnUnloadablePage(int index, std::vector<pdfv1::ParseWarning>* warnings) {
+  pdfv1::ParseWarning& warning = warnings->emplace_back();
+  warning.set_page_index(static_cast<uint32_t>(index));
+  warning.set_family(pdfv1::PDF_FAMILY_PAGE_INVENTORY);
+  warning.set_message("pdfium could not load page " + std::to_string(index) +
+                      "; it is left out of the inventory and the page chunks");
+}
+
 // Whitespace as the word splitter: ASCII space controls plus the common
 // Unicode space code points the text page emits.
-bool IsWordBreak(unsigned short unit) {
+bool IsWordBreak(unsigned int unit) {
   if (unit <= 0x20) return true;
   if (unit == 0xA0) return true;
   if (unit >= 0x2000 && unit <= 0x200B) return true;
   return unit == 0x2028 || unit == 0x2029 || unit == 0x3000 || unit == 0xFEFF;
 }
 
+// Size and baseline origin per character index, for ScriptShiftBreak.
+std::vector<CharPlacement> ReadPlacements(FPDF_TEXTPAGE text_page, int char_count,
+                                          const std::vector<unsigned int>& codes) {
+  std::vector<CharPlacement> out(static_cast<size_t>(std::max(char_count, 0)));
+  for (int i = 0; i < char_count; ++i) {
+    CharPlacement& p = out[static_cast<size_t>(i)];
+    p.code = codes[static_cast<size_t>(i)];
+    p.font_size = FPDFText_GetFontSize(text_page, i);
+    if (!FPDFText_GetCharOrigin(text_page, i, &p.origin_x, &p.origin_y)) p.font_size = 0;
+  }
+  return out;
+}
+
+void WarnText(uint32_t page_index, std::string message,
+              std::vector<pdfv1::ParseWarning>* warnings) {
+  pdfv1::ParseWarning& warning = warnings->emplace_back();
+  warning.set_page_index(page_index);
+  warning.set_family(pdfv1::PDF_FAMILY_TEXT_CELLS);
+  warning.set_message(std::move(message));
+}
+
 // Extracts text cells for one page at word granularity, the same shape the
 // in-process poppler path emits: split the character stream on whitespace,
 // take the union of the text rects each word occupies, and read font
 // identity from the word's first character.
+//
+// Text the cells cannot carry is counted in warnings, so a page that lost
+// some is not mistaken for a clean one: a text layer that does not load,
+// glyphs PDFium could not map to Unicode that the word splitter reads as
+// breaks, characters whose text is only their raw code, and words with no
+// character box.
 void ExtractTextCells(FPDF_PAGE page, pdfv1::PageChunk* chunk,
                       bool want_programs, FontInterner* fonts,
                       pdfv1::FontTableChunk* new_fonts,
                       std::vector<pdfv1::EmbeddedFont>* embedded_fonts,
-                      uint64_t* cell_count) {
+                      uint64_t* cell_count,
+                      std::vector<pdfv1::ParseWarning>* warnings) {
+  const uint32_t page_index = chunk->page_index();
   FPDF_TEXTPAGE text_page = FPDFText_LoadPage(page);
-  if (text_page == nullptr) return;
-  const int char_count = FPDFText_CountChars(text_page);
-  std::vector<unsigned short> units;
-  if (char_count > 0) {
-    units.resize(static_cast<size_t>(char_count) + 1);
-    FPDFText_GetText(text_page, 0, char_count, units.data());
-    units.resize(static_cast<size_t>(char_count));
+  if (text_page == nullptr) {
+    WarnText(page_index,
+             "pdfium could not load the text layer of this page; it has no "
+             "text cells",
+             warnings);
+    return;
   }
+  const int char_count = FPDFText_CountChars(text_page);
+  if (char_count < 0) {
+    WarnText(page_index,
+             "pdfium could not count the characters of this page; it has no "
+             "text cells",
+             warnings);
+    FPDFText_ClosePage(text_page);
+    return;
+  }
+  // One code point per character index, read with GetUnicode. GetText
+  // drops or folds characters with no text (control-code glyphs that figures
+  // converted from EPS draw by the hundred), so its string runs shorter than
+  // the character count and every later word would take the boxes, font and
+  // text object of characters further back.
+  std::vector<unsigned int> codes(static_cast<size_t>(std::max(char_count, 0)));
+  // A hyphen pdfium took for a line break reads 0x02 here; GetText writes
+  // it as U+FFFE inside the word, and so does this, so "selec-" / "tion"
+  // stays one cell that consumers join. Only IsHyphen says so: a glyph a
+  // font draws at character code 2 reads 0x02 as well and is no hyphen.
+  // A ligature pdfium could not name reads as a control code; its text
+  // comes from the font's own glyph name ("f_i" is "fi").
+  GlyphRecovery recovery;
+  std::vector<std::u32string> recovered(codes.size());
+  // Characters pdfium could not map to Unicode (no ToUnicode entry and no
+  // glyph name it knows) and that were not recovered: it reports the raw
+  // character code. Below 0x20 the word splitter takes that for a break
+  // and the glyph is in no cell; from 0x20 up the cell carries the raw
+  // code as if it were text.
+  uint64_t unmapped_breaks = 0;
+  uint64_t unmapped_raw = 0;
+  for (int i = 0; i < char_count; ++i) {
+    const unsigned int code = FPDFText_GetUnicode(text_page, i);
+    const size_t at = static_cast<size_t>(i);
+    if (FPDFText_IsHyphen(text_page, i) == 1) {
+      codes[at] = 0xFFFE;
+      continue;
+    }
+    recovered[at] = recovery.Recover(text_page, i, code);
+    codes[at] = recovered[at].empty() ? code : static_cast<unsigned int>(recovered[at][0]);
+    if (recovered[at].empty() && FPDFText_IsGenerated(text_page, i) != 1 &&
+        FPDFText_HasUnicodeMapError(text_page, i) == 1) {
+      ++(code < 0x20 ? unmapped_breaks : unmapped_raw);
+    }
+  }
+  const std::vector<CharPlacement> placements = ReadPlacements(text_page, char_count, codes);
 
+  uint64_t boxless_words = 0;
   int start = -1;
   for (int i = 0; i <= char_count; ++i) {
-    const bool boundary =
-        i == char_count || IsWordBreak(units[static_cast<size_t>(i)]);
+    // A superscript or subscript glued to its word ("1https") starts a word.
+    const bool shift = i < char_count && start >= 0 &&
+                       !IsWordBreak(codes[static_cast<size_t>(i)]) &&
+                       ScriptShiftBreak(placements[static_cast<size_t>(i - 1)],
+                                        placements[static_cast<size_t>(i)]);
+    const bool boundary = i == char_count || shift || IsWordBreak(codes[static_cast<size_t>(i)]);
     if (!boundary) {
       if (start < 0) start = i;
       continue;
     }
     if (start < 0) continue;
     const int count = i - start;
-    std::vector<unsigned short> word(units.begin() + start,
-                                     units.begin() + i);
+    std::vector<unsigned short> word;
+    word.reserve(static_cast<size_t>(count));
+    auto push = [&word](unsigned int code) {
+      if (code > 0xFFFF && code <= 0x10FFFF) {
+        word.push_back(static_cast<unsigned short>(0xD800 + ((code - 0x10000) >> 10)));
+        word.push_back(static_cast<unsigned short>(0xDC00 + ((code - 0x10000) & 0x3FF)));
+      } else {
+        word.push_back(static_cast<unsigned short>(code));
+      }
+    };
+    for (int c = start; c < i; ++c) {
+      const std::u32string& text = recovered[static_cast<size_t>(c)];
+      if (text.empty()) {
+        push(codes[static_cast<size_t>(c)]);
+      } else {
+        for (char32_t unit : text) push(static_cast<unsigned int>(unit));
+      }
+    }
 
     double x0 = 0;
     double y0 = 0;
@@ -419,8 +567,12 @@ void ExtractTextCells(FPDF_PAGE page, pdfv1::PageChunk* chunk,
       }
     }
     const int word_start = start;
-    start = -1;
-    if (!has_box) continue;
+    start = shift ? i : -1;
+    if (!has_box) {
+      // A cell needs a box; a word drawn at no size has none.
+      ++boxless_words;
+      continue;
+    }
 
     auto* cell = chunk->add_text_cells();
     cell->set_text(Utf16ToUtf8(word));
@@ -466,6 +618,28 @@ void ExtractTextCells(FPDF_PAGE page, pdfv1::PageChunk* chunk,
     ++*cell_count;
   }
   FPDFText_ClosePage(text_page);
+  if (unmapped_breaks > 0) {
+    WarnText(page_index,
+             std::to_string(unmapped_breaks) +
+                 " glyph(s) drawn with a control code have no Unicode mapping "
+                 "pdfium or the font's glyph names could supply; each was read "
+                 "as a word break and its text is in no cell",
+             warnings);
+  }
+  if (unmapped_raw > 0) {
+    WarnText(page_index,
+             std::to_string(unmapped_raw) +
+                 " character(s) have no Unicode mapping; their cell text is "
+                 "the raw character code and may be wrong",
+             warnings);
+  }
+  if (boxless_words > 0) {
+    WarnText(page_index,
+             std::to_string(boxless_words) +
+                 " word(s) have no character box (drawn at no size) and are "
+                 "left out of the text cells",
+             warnings);
+  }
 }
 
 }  // namespace
@@ -521,6 +695,11 @@ bool PdfiumEngine::Parse(
   const CropOrigins origins = CropOriginsOf(header->pages());
   const tier12::DocFacts facts = tier12::GatherDocFacts(loaded.doc);
   std::vector<pdfv1::ParseWarning> warnings;
+  // Pages the document counts but PDFium could not load: each is named in
+  // the trailer, whether or not the request's range reaches it, because
+  // the header's inventory is the whole document's.
+  std::vector<int> unloadable = UnloadablePages(header->pages(), page_count);
+  for (const int index : unloadable) WarnUnloadablePage(index, &warnings);
   client_ok = tier12::EmitDocLevelFamilies(loaded.doc, request, facts, origins,
                                            emit, &warnings);
 
@@ -540,13 +719,25 @@ bool PdfiumEngine::Parse(
       tier12::WantFamily(request, pdfv1::PDF_FAMILY_EMBEDDED_FONTS);
   FontInterner fonts;
   std::map<pdfv1::PdfFamily, uint64_t> counts;
-  counts[pdfv1::PDF_FAMILY_PAGE_INVENTORY] = static_cast<uint64_t>(page_count);
+  // The pages the inventory lists, which is what the stream carried; a
+  // page that did not load is not one of them.
+  counts[pdfv1::PDF_FAMILY_PAGE_INVENTORY] =
+      static_cast<uint64_t>(header->pages_size());
   // Only the requested pages are loaded, one at a time, each closed once
   // its messages are out.
   for (int i = span.begin; client_ok && i < span.end; ++i) {
     ScopedPage loaded_page(loaded.doc, i);
     FPDF_PAGE page = loaded_page.get();
-    if (page == nullptr) continue;
+    if (page == nullptr) {
+      // No chunk for a page that does not load. The inventory pass warned
+      // about it already unless the page loaded then and fails now.
+      if (std::find(unloadable.begin(), unloadable.end(), i) ==
+          unloadable.end()) {
+        unloadable.push_back(i);
+        WarnUnloadablePage(i, &warnings);
+      }
+      continue;
+    }
     pdfv1::ParseResponse page_msg;
     auto* chunk = page_msg.mutable_page();
     chunk->set_page_index(static_cast<uint32_t>(i));
@@ -554,7 +745,8 @@ bool PdfiumEngine::Parse(
     std::vector<pdfv1::EmbeddedFont> embedded_fonts;
     if (want_text) {
       ExtractTextCells(page, chunk, want_programs, &fonts, &new_fonts,
-                       &embedded_fonts, &counts[pdfv1::PDF_FAMILY_TEXT_CELLS]);
+                       &embedded_fonts, &counts[pdfv1::PDF_FAMILY_TEXT_CELLS],
+                       &warnings);
     }
     tier12::ExtractPageTier12(loaded.doc, page, form_handle, request, &fonts,
                               chunk, &new_fonts, &embedded_fonts, &warnings);
@@ -591,9 +783,17 @@ bool PdfiumEngine::Parse(
     auto* tree = tree_msg.mutable_struct_tree();
     for (int i = 0; i < page_count; ++i) {
       ScopedPage page(loaded.doc, i);
-      if (page.get() == nullptr) continue;
+      if (page.get() == nullptr) {
+        if (std::find(unloadable.begin(), unloadable.end(), i) ==
+            unloadable.end()) {
+          unloadable.push_back(i);
+          WarnUnloadablePage(i, &warnings);
+        }
+        continue;
+      }
       tier12::AppendStructTree(page.get(), static_cast<uint32_t>(i), tree,
-                               &counts[pdfv1::PDF_FAMILY_STRUCT_TREE]);
+                               &counts[pdfv1::PDF_FAMILY_STRUCT_TREE],
+                               &warnings);
     }
     if (tree->roots_size() > 0) client_ok = emit(tree_msg);
   }
@@ -630,12 +830,31 @@ grpc::Status PdfiumEngine::Render(
   const PageSpan span = SelectPages(request.has_pages(), request.pages(),
                                     FPDF_GetPageCount(loaded.doc));
 
+  // FPDF_RenderPageBitmap draws every annotation except form widgets;
+  // those (typed values, check and radio marks) are drawn by FPDF_FFLDraw
+  // through a form-fill environment, which also writes the appearance of
+  // a field that has a value and no appearance stream.
+  ScopedFormEnvironment form;
+  if (!request.omit_annotations()) {
+    form.Open(loaded.doc);
+    if (form.get() == nullptr) {
+      return grpc::Status(grpc::StatusCode::INTERNAL,
+                          "pdfium could not open the form environment that "
+                          "draws form widgets");
+    }
+  }
+
   const bool gray = request.pixel_format() == pdfv1::PIXEL_FORMAT_GRAY8;
   const double scale = request.dpi() / 72.0;
   for (int i = span.begin; i < span.end; ++i) {
     ScopedPage loaded_page(loaded.doc, i);
     FPDF_PAGE page = loaded_page.get();
-    if (page == nullptr) continue;
+    if (page == nullptr) {
+      // Never a stream that ends OK with a page missing: the rasters sent
+      // so far stand, and the status names the page.
+      return grpc::Status(grpc::StatusCode::INTERNAL,
+                          "pdfium could not load page " + std::to_string(i));
+    }
     // Size the raster in floating point and check it against the ceiling
     // before any int conversion or allocation. PDFium pads rows to 4 bytes.
     const double width_px =
@@ -676,6 +895,9 @@ grpc::Status PdfiumEngine::Render(
     FPDFBitmap_FillRect(bitmap, 0, 0, width, height, background);
     int flags = request.omit_annotations() ? 0 : FPDF_ANNOT;
     FPDF_RenderPageBitmap(bitmap, page, 0, 0, width, height, 0, flags);
+    if (form.get() != nullptr) {
+      FPDF_FFLDraw(form.get(), bitmap, page, 0, 0, width, height, 0, flags);
+    }
 
     pdfv1::RenderResponse msg;
     auto* raster = msg.mutable_raster();
