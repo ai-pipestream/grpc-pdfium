@@ -72,6 +72,31 @@ list for consensus mode via `GRPARSE_PDF_BACKEND`).
   dumps (`src/main.cpp`): PDFium decodes whole streams with no size check
   of its own, so that limit, not the engine's payload ceilings, is what
   bounds a decompression bomb.
+- The pool knows whether it can serve (`src/worker_pool.*`): a worker is up
+  when its process runs and its socket answered. The front refuses to start
+  (exit 1, before it binds) unless every first worker comes up. After that
+  the watchdog reaps a worker that dies while idle and starts it again, and
+  the gRPC health service says NOT_SERVING while a role (text or render) has
+  no worker up. `Acquire` leases a worker that is up first. Do not put the
+  health status back to a constant.
+- `ParseStream` (bidi) is assembled in the FRONT (`src/proxy_service_impl.cpp`,
+  `src/parse_stream_session.*`): the front takes the chunked upload, then
+  forwards the open and every `ParsePages` to text workers and every
+  `RenderPages` to render workers as ordinary Parse/Render calls carrying the
+  whole bytes, up to three of one stream's requests at once, so the role split
+  holds. A `Cancel` ends its worker call (the lease is abandoned like a client
+  that went away). Uploads are capped at 512 MiB (the worker socket's message
+  limit); a verified upload goes into the byte cache. Role workers refuse
+  `ParseStream` with FAILED_PRECONDITION; only a `kAny` service (the
+  in-process tests) serves it directly.
+- PDFium has depth limits of its own and reports nothing when they cut:
+  no content of a form XObject nested more than 40 forms deep, no
+  structure element more than 32 levels below the root. `src/pdfium_tier12.cpp`
+  turns both into warnings (`kPdfiumFormLevels`, `kPdfiumStructLevels`; the
+  structure check compares the page's MCIDs with the ones the returned
+  nodes own) and `tier12_fixture_test` pins the two numbers, so a PDFium
+  upgrade that moves a limit fails the test. Do not drop anything on a
+  page or in a tree without a `ParseWarning` in its family.
 - Default port is 50069 (`GRPC_PDFIUM_PORT` overrides). 50051/50052/50053
   belong to gRParse, grPOIc, and grpc-libreoffice; the PDF backends own
   50069 (pdfium), 50070 (qparse), 50071 (poppler) in the workspace table.
