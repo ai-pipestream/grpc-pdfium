@@ -65,6 +65,17 @@ void Check(bool ok, const char* what) {
   }
 }
 
+// A check about a call: a failure also prints the call's gRPC status, so
+// the log says how the call ended.
+void CheckCall(bool ok, const char* what, const grpc::Status& status) {
+  if (!ok) {
+    std::fprintf(stderr, "FAIL: %s (gRPC status %d: %s)\n", what,
+                 static_cast<int>(status.error_code()),
+                 status.error_message().c_str());
+    ++failures;
+  }
+}
+
 // A running front process and the port it bound.
 struct Front {
   pid_t pid = -1;
@@ -201,9 +212,37 @@ bool Running(pid_t pid) {
 // Freezes the front's only text worker (the one Probe and Parse lease), the
 // way a document that never finishes wedges one. The front's kill (SIGKILL)
 // still ends it.
+//
+// kill() returns before the stop takes hold: the kernel hands SIGSTOP to
+// one thread, and only once that thread runs are the others told to stop.
+// On a loaded host that can take long enough for a thread still running to
+// serve the next call, so this waits until every thread is stopped.
 bool FreezeWorker(pid_t front) {
   const std::vector<pid_t> workers = WorkerPids(front, "text");
-  return workers.size() == 1 && kill(workers[0], SIGSTOP) == 0;
+  if (workers.size() != 1 || kill(workers[0], SIGSTOP) != 0) return false;
+  const std::string tasks = "/proc/" + std::to_string(workers[0]) + "/task";
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (std::chrono::steady_clock::now() < deadline) {
+    DIR* dir = opendir(tasks.c_str());
+    if (dir == nullptr) return false;
+    bool all_stopped = true;
+    while (dirent* entry = readdir(dir)) {
+      if (entry->d_name[0] == '.') continue;
+      std::ifstream stat_file(tasks + "/" + entry->d_name + "/stat");
+      std::string stat;
+      std::getline(stat_file, stat);
+      const size_t close_paren = stat.rfind(')');
+      const char state =
+          close_paren == std::string::npos || close_paren + 2 >= stat.size()
+              ? '?'
+              : stat[close_paren + 2];
+      if (state != 'T') all_stopped = false;
+    }
+    closedir(dir);
+    if (all_stopped) return true;
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  return false;
 }
 
 // What grpc.health.v1.Health/Check answers for the whole server (service
@@ -283,6 +322,16 @@ long PeakRssKib(pid_t pid) {
   std::string line;
   while (std::getline(status, line)) {
     if (line.rfind("VmHWM:", 0) == 0) return std::atol(line.c_str() + 6);
+  }
+  return -1;
+}
+
+// A process's address-space size in KiB, from /proc; -1 once it is gone.
+long AddressSpaceKib(pid_t pid) {
+  std::ifstream status("/proc/" + std::to_string(pid) + "/status");
+  std::string line;
+  while (std::getline(status, line)) {
+    if (line.rfind("VmSize:", 0) == 0) return std::atol(line.c_str() + 7);
   }
   return -1;
 }
@@ -982,15 +1031,21 @@ int main(int argc, char** argv) {
                                {"GRPC_PDFIUM_QUEUE_TIMEOUT_S", "3"}});
   if (front.port > 0) {
     auto stub = Dial(front.port);
-    Check(ProbeWithin(stub.get(), fixture, seconds(20)).ok(),
-          "one-worker front serves");
+    {
+      const grpc::Status status = ProbeWithin(stub.get(), fixture, seconds(20));
+      CheckCall(status.ok(), "one-worker front serves", status);
+    }
 
     Check(FreezeWorker(front.pid), "worker frozen");
-    Check(ProbeWithin(stub.get(), fixture, seconds(1)).error_code() ==
-              grpc::StatusCode::DEADLINE_EXCEEDED,
-          "a frozen worker runs into the client's deadline");
-    Check(ProbeWithin(stub.get(), fixture, seconds(20)).ok(),
-          "the expired call's worker was replaced");
+    {
+      const grpc::Status status = ProbeWithin(stub.get(), fixture, seconds(1));
+      CheckCall(status.error_code() == grpc::StatusCode::DEADLINE_EXCEEDED,
+                "a frozen worker runs into the client's deadline", status);
+    }
+    {
+      const grpc::Status status = ProbeWithin(stub.get(), fixture, seconds(20));
+      CheckCall(status.ok(), "the expired call's worker was replaced", status);
+    }
 
     Check(FreezeWorker(front.pid), "worker frozen again");
     {
@@ -1004,11 +1059,13 @@ int main(int argc, char** argv) {
       });
       const grpc::Status status = stub->Probe(&ctx, request, &response);
       canceller.join();
-      Check(status.error_code() == grpc::StatusCode::CANCELLED,
-            "the client cancels its call to a frozen worker");
+      CheckCall(status.error_code() == grpc::StatusCode::CANCELLED,
+                "the client cancels its call to a frozen worker", status);
     }
-    Check(ProbeWithin(stub.get(), fixture, seconds(20)).ok(),
-          "the cancelled call's worker was replaced");
+    {
+      const grpc::Status status = ProbeWithin(stub.get(), fixture, seconds(20));
+      CheckCall(status.ok(), "the cancelled call's worker was replaced", status);
+    }
 
     Check(FreezeWorker(front.pid), "worker frozen a third time");
     grpc::Status held;
@@ -1018,12 +1075,13 @@ int main(int argc, char** argv) {
     const grpc::Status queued = ProbeWithin(stub.get(), fixture, seconds(30));
     const auto waited = std::chrono::steady_clock::now() - waited_from;
     holder.join();
-    Check(queued.error_code() == grpc::StatusCode::RESOURCE_EXHAUSTED,
-          "a request that finds every worker busy gets RESOURCE_EXHAUSTED");
+    CheckCall(queued.error_code() == grpc::StatusCode::RESOURCE_EXHAUSTED,
+              "a request that finds every worker busy gets RESOURCE_EXHAUSTED",
+              queued);
     Check(waited >= seconds(2) && waited < seconds(7),
           "the wait for a worker ends at the queue limit");
-    Check(held.error_code() == grpc::StatusCode::DEADLINE_EXCEEDED,
-          "the call holding the frozen worker hits its deadline");
+    CheckCall(held.error_code() == grpc::StatusCode::DEADLINE_EXCEEDED,
+              "the call holding the frozen worker hits its deadline", held);
     Check(ProbeWithin(stub.get(), fixture, seconds(20)).ok(),
           "the pool serves again after the frozen worker is replaced");
   }
@@ -1172,6 +1230,18 @@ int main(int argc, char** argv) {
                                  {"GRPC_PDFIUM_WORKER_MAX_BYTES", "1073741824"}});
     if (front.port > 0 && !bomb.empty()) {
       auto stub = Dial(front.port);
+      // The limit is for documents. An idle worker that has already
+      // reserved most of it (glibc malloc arenas, 64 MiB of address space
+      // each, one per thread that met another in malloc) fails ordinary
+      // requests, the default Parse below among them.
+      const std::vector<pid_t> idle = WorkerPids(front.pid, "text");
+      const long idle_kib = idle.size() == 1 ? AddressSpaceKib(idle[0]) : -1;
+      if (idle_kib <= 0 || idle_kib >= kLimitKib / 2) {
+        std::fprintf(stderr, "idle bomb worker address space: %ld KiB\n",
+                     idle_kib);
+      }
+      Check(idle_kib > 0 && idle_kib < kLimitKib / 2,
+            "an idle worker leaves most of its address-space limit to documents");
       {
         grpc::ClientContext ctx;
         ctx.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(60));
@@ -1190,10 +1260,11 @@ int main(int argc, char** argv) {
                     !message.attachment().data().empty();
           }
         }
-        Check(reader->Finish().ok() && saw_trailer,
-              "a default Parse of the bomb is served whole");
-        Check(attachments == 1 && !sized,
-              "the bomb's attachment is listed without decoding it");
+        const grpc::Status status = reader->Finish();
+        CheckCall(status.ok() && saw_trailer,
+                  "a default Parse of the bomb is served whole", status);
+        CheckCall(attachments == 1 && !sized,
+                  "the bomb's attachment is listed without decoding it", status);
       }
       // Sample the worker's peak resident size while the call runs: a
       // worker that survives keeps its peak, one that dies is read until
@@ -1224,8 +1295,9 @@ int main(int argc, char** argv) {
       const grpc::Status status = reader->Finish();
       done.store(true);
       sampler.join();
-      Check(status.error_code() == grpc::StatusCode::UNAVAILABLE && !saw_trailer,
-            "a decompression bomb costs its worker and answers UNAVAILABLE");
+      CheckCall(status.error_code() == grpc::StatusCode::UNAVAILABLE && !saw_trailer,
+                "a decompression bomb costs its worker and answers UNAVAILABLE",
+                status);
       Check(peak_kib > 0 && peak_kib < kLimitKib,
             "the bomb's worker stays under its address-space limit");
       Check(ProbeWithin(stub.get(), fixture, std::chrono::seconds(20)).ok(),
@@ -1268,8 +1340,9 @@ int main(int argc, char** argv) {
         pdfv1::ParseResponse message;
         while (reader->Read(&message)) {
         }
-        Check(reader->Finish().error_code() == grpc::StatusCode::UNAVAILABLE,
-              "the bomb costs a worker");
+        const grpc::Status status = reader->Finish();
+        CheckCall(status.error_code() == grpc::StatusCode::UNAVAILABLE,
+                  "the bomb costs a worker", status);
         for (std::thread& caller : beside) caller.join();
       }
       Check(ProbeWithin(stub.get(), fixture, std::chrono::seconds(20)).ok(),
