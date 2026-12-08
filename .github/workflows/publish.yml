@@ -24,6 +24,12 @@ name: Publish Images
 # The arm64 leg builds natively on GitHub's hosted ubuntu-24.04-arm runner
 # (free for this public repository); no QEMU anywhere. Each leg runs the
 # ctest suite in its build stage and the smoke test on its own architecture.
+#
+# Images publish from GitHub, the fleet's publishing forge; the Forgejo copy
+# of this workflow skips every job and pushes nothing. Forgejo Actions does
+# not implement the artifact protocol that actions/upload-artifact@v4 and
+# later speak (they stop with "not currently supported on GHES"), and the
+# build legs hand their digests to the publish job as artifacts.
 on:
   push:
     branches: [main]
@@ -44,6 +50,7 @@ env:
 jobs:
   version:
     name: Resolve the build version
+    if: ${{ github.server_url == 'https://github.com' }}
     runs-on: ubuntu-latest
     outputs:
       # Empty on a plain main push: only :latest is republished.
@@ -78,6 +85,7 @@ jobs:
   build:
     name: Build ${{ matrix.platform }}
     needs: version
+    if: ${{ github.server_url == 'https://github.com' }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 180
     strategy:
@@ -157,7 +165,7 @@ jobs:
     # Runs even when a build leg failed so one failed leg does not hold
     # the tag hostage: with fewer digests than platforms,
     # scripts/publish-manifests.sh refuses to tag anything.
-    if: ${{ !cancelled() && needs.version.result == 'success' }}
+    if: ${{ github.server_url == 'https://github.com' && !cancelled() && needs.version.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
