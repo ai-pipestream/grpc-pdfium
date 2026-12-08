@@ -1,3 +1,4 @@
+#include <malloc.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -71,7 +72,22 @@ bool WorkerMaxBytesFromEnv(uint64_t* max_bytes) {
 // Caps the worker's address space and turns off core dumps, which a capped
 // worker dying on a bomb would otherwise write at the size of its address
 // space. Returns false, having said why, when the kernel refuses.
+//
+// It also keeps the worker on one malloc arena. glibc gives a thread that
+// finds the arena busy an arena of its own, each reserving 64 MiB of
+// address space it may never touch, up to eight per core. An idle worker's
+// gRPC threads (about twenty on a 32-core host) could reserve over 1 GiB
+// that way, which the address-space limit counts as if it were used, so how
+// much a document could still allocate depended on the core count and on
+// which threads happened to meet in malloc. A worker serves one call at a
+// time, so one arena costs it nothing. This runs before the worker starts
+// any thread: glibc fixes its arena count when a second arena is first
+// wanted.
 bool LimitWorkerMemory(uint64_t max_bytes) {
+  if (mallopt(M_ARENA_MAX, 1) != 1) {
+    std::cerr << "worker mallopt(M_ARENA_MAX, 1) failed" << std::endl;
+    return false;
+  }
   const rlimit no_core{0, 0};
   if (setrlimit(RLIMIT_CORE, &no_core) != 0) {
     std::cerr << "worker setrlimit(RLIMIT_CORE): " << std::strerror(errno)

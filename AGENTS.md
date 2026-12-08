@@ -71,7 +71,10 @@ list for consensus mode via `GRPARSE_PDF_BACKEND`).
   `GRPC_PDFIUM_WORKER_MAX_BYTES` (default 3 GiB, 0 off) and disables core
   dumps (`src/main.cpp`): PDFium decodes whole streams with no size check
   of its own, so that limit, not the engine's payload ceilings, is what
-  bounds a decompression bomb.
+  bounds a decompression bomb. Workers run on one malloc arena
+  (`M_ARENA_MAX` 1, set before any thread starts): glibc's per-thread
+  arenas reserve 64 MiB of address space each, and on a many-core host an
+  idle worker's gRPC threads reserved over 1 GiB of the limit that way.
 - The pool knows whether it can serve (`src/worker_pool.*`): a worker is up
   when its process runs and its socket answered. The front refuses to start
   (exit 1, before it binds) unless every first worker comes up. After that
