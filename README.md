@@ -78,6 +78,10 @@ reach around it at the word's size (the loose box), and `cap_height` is how
 high its flat capitals rise. PDFium has no call for a font's capital
 height, so it is measured from the outline of a flat-topped capital
 (`src/font_measures.*`); a font that draws none carries no `cap_height`.
+Neither does a font drawn in one of PDFium's multiple-master stand-in
+faces (a font the file does not embed and PDFium does not know by name):
+the process shares that face across documents and reading an outline sets
+its weight, so a Parse would return other boxes after it than before.
 For a standard font that is not embedded, the reach is that of the face
 PDFium draws it with, not the published metrics of the named font.
 

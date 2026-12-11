@@ -1,5 +1,7 @@
 #include "font_measures.h"
 
+#include <string_view>
+
 #include "fpdf_edit.h"
 
 namespace grpc_pdfium {
@@ -30,7 +32,20 @@ std::optional<double> OutlineTop(FPDF_FONT font, char capital) {
   return top;
 }
 
+// Whether `font` is drawn in one of PDFium's multiple-master stand-ins,
+// the faces it takes for a font the file does not carry and it does not
+// know by name. Every document of the process shares the one face, and
+// reading an outline of it sets its weight: every page read after that
+// would have other boxes in it. PDFium names them "... MM".
+bool IsSharedStandIn(FPDF_FONT font) {
+  char name[128] = {};
+  const size_t length = FPDFFont_GetFamilyName(font, name, sizeof(name));
+  if (length == 0 || length > sizeof(name)) return false;
+  return std::string_view(name).ends_with(" MM");
+}
+
 std::optional<double> Measure(FPDF_FONT font) {
+  if (IsSharedStandIn(font)) return std::nullopt;
   float ascent = 0;
   if (!FPDFFont_GetAscent(font, kUnitsPerEm, &ascent) || !(ascent > 0)) return std::nullopt;
   for (const char* capital = kFlatCapitals; *capital != '\0'; ++capital) {

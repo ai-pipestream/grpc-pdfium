@@ -143,6 +143,40 @@ void CheckFontWithoutCapitals() {
   }
 }
 
+// "text x0 y0 x1 y1" of each cell.
+std::string Boxes(const std::vector<pdfv1::TextCell>& cells) {
+  std::string out;
+  for (const auto& cell : cells) {
+    char box[96];
+    std::snprintf(box, sizeof(box), " %.4f %.4f %.4f %.4f;", cell.bbox().x0(), cell.bbox().y0(),
+                  cell.bbox().x1(), cell.bbox().y1());
+    out += cell.text() + box;
+  }
+  return out;
+}
+
+// A font the file does not carry and the library does not know by name is
+// drawn in a stand-in face that every document of the process shares, and
+// reading an outline of it sets its weight for all of them. Measuring must
+// not move a later page's boxes: such a font has no capital height, and the
+// same page parses into the same boxes however often it is read.
+void CheckStandInFace() {
+  const std::string page =
+      OnePagePdf("BT /F2 24 Tf 72 700 Td (PIONEERS of the WMQ ilj) Tj ET", "", "BauhausITC-Demi");
+  const std::vector<pdfv1::TextCell> first = Cells(page);
+  Check(first.size() == 5, "five cells in the stand-in face: got " + std::to_string(first.size()));
+  for (const auto& cell : first) {
+    Check(cell.has_line() && cell.has_baseline() && cell.has_ascent() && !cell.has_cap_height(),
+          "a word in a stand-in face has its line and reach but no capital height: " + cell.text());
+  }
+  const std::string again = Boxes(Cells(page));
+  Check(again == Boxes(first), "the page reads the same a second time: " + again + " after " +
+                                   Boxes(first));
+  // A page in a font the library knows, measured in between, changes nothing.
+  Cells(OnePagePdf("BT /F1 12 Tf 72 700 Td (Total) Tj ET"));
+  Check(Boxes(Cells(page)) == Boxes(first), "and a third time, after another font was measured");
+}
+
 }  // namespace
 
 int main() {
@@ -150,6 +184,7 @@ int main() {
   CheckRule();
   CheckPages();
   CheckFontWithoutCapitals();
+  CheckStandInFace();
   if (failures == 0) std::printf("text_lines_test: all checks passed\n");
   return failures == 0 ? 0 : 1;
 }

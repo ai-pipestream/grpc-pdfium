@@ -14,7 +14,10 @@ namespace grpc_pdfium {
 // flat-topped capital the font can draw (H first). A share outside 0.05 to
 // 1 is not a capital height and reads as 1, the whole ascent. A font that
 // draws none of those capitals (a symbol font, a subset without them) has
-// no measure. One instance per page; it measures each font once.
+// no measure. Neither has a font drawn in a multiple-master stand-in face:
+// the process shares that face, and reading its outline would change the
+// boxes of every page read after. One instance per page; it measures each
+// font once.
 class CapitalHeights {
  public:
   std::optional<double> ShareOfAscent(FPDF_FONT font);
