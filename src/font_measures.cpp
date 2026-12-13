@@ -52,7 +52,8 @@ std::optional<double> Measure(FPDF_FONT font) {
     const std::optional<double> top = OutlineTop(font, *capital);
     if (!top.has_value()) continue;
     const double share = *top * kUnitsPerEm / ascent;
-    return 0.05 <= share && share <= 1.0 ? share : 1.0;
+    if (0.05 <= share && share <= 1.0) return share;
+    return std::nullopt;
   }
   return std::nullopt;
 }

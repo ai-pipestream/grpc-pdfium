@@ -143,6 +143,31 @@ void CheckFontWithoutCapitals() {
   }
 }
 
+// A font whose descriptor declares no /CapHeight and an ascent its
+// capitals do not fit: Helvetica's H rises 718 thousandths, above a
+// declared ascent of 500 and below 5 percent of one of 20000. The measured
+// share is no capital height, so the cell has none; it must not report its
+// ascent in its place.
+void CheckCapitalsOutsideTheAscent() {
+  for (const char* ascent : {"500", "20000"}) {
+    const std::string descriptor =
+        std::string("/FontDescriptor << /Type /FontDescriptor /FontName /Helvetica /Flags 32 "
+                    "/FontBBox [-166 -225 1000 931] /ItalicAngle 0 /Ascent ") +
+        ascent + " /Descent -207 /StemV 88 >>";
+    const std::vector<pdfv1::TextCell> cells =
+        Cells(OnePagePdf("BT /F2 12 Tf 72 700 Td (Total) Tj ET", "", "Helvetica", descriptor));
+    Check(cells.size() == 1, std::string("one cell at ascent ") + ascent + ": got " +
+                                 std::to_string(cells.size()));
+    if (cells.size() != 1) continue;
+    const pdfv1::TextCell& cell = cells[0];
+    Check(cell.has_line() && cell.has_baseline() && cell.has_ascent(),
+          std::string("the cell has its line and reach at ascent ") + ascent);
+    Check(!cell.has_cap_height(),
+          std::string("but no capital height at ascent ") + ascent + ": got " +
+              std::to_string(cell.has_cap_height() ? cell.cap_height() : -1.0));
+  }
+}
+
 // "text x0 y0 x1 y1" of each cell.
 std::string Boxes(const std::vector<pdfv1::TextCell>& cells) {
   std::string out;
@@ -184,6 +209,7 @@ int main() {
   CheckRule();
   CheckPages();
   CheckFontWithoutCapitals();
+  CheckCapitalsOutsideTheAscent();
   CheckStandInFace();
   if (failures == 0) std::printf("text_lines_test: all checks passed\n");
   return failures == 0 ? 0 : 1;

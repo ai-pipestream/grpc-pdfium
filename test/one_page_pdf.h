@@ -6,10 +6,12 @@
 
 // A one-page PDF drawing `content` in Helvetica at /F1 and in `second_font`
 // (a standard font's name) at /F2. `page_entries` goes into the page
-// dictionary as written, for example "/CropBox [0 100 612 792]".
+// dictionary as written, for example "/CropBox [0 100 612 792]", and
+// `second_font_entries` into /F2's font dictionary.
 inline std::string OnePagePdf(const std::string& content,
                               const std::string& page_entries = "",
-                              const std::string& second_font = "Helvetica") {
+                              const std::string& second_font = "Helvetica",
+                              const std::string& second_font_entries = "") {
   const std::vector<std::string> objects = {
       "<< /Type /Catalog /Pages 2 0 R >>",
       "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -18,7 +20,8 @@ inline std::string OnePagePdf(const std::string& content,
       "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
       "<< /Length " + std::to_string(content.size()) + " >>\nstream\n" +
           content + "\nendstream",
-      "<< /Type /Font /Subtype /Type1 /BaseFont /" + second_font + " >>",
+      "<< /Type /Font /Subtype /Type1 /BaseFont /" + second_font + " " +
+          second_font_entries + " >>",
   };
   std::string out = "%PDF-1.7\n";
   std::vector<size_t> offsets;
