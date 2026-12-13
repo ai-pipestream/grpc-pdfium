@@ -755,6 +755,28 @@ const char* ColorspaceName(int cs) {
   }
 }
 
+// How many colour components one pixel of a PDFium colour space holds, or 0
+// when the space has no fixed count PDFium can tell (ICCBased and DeviceN
+// carry theirs in a stream PDFium does not expose; Pattern and an unknown
+// space have none).
+int ComponentsOf(int cs) {
+  switch (cs) {
+    case FPDF_COLORSPACE_DEVICEGRAY:
+    case FPDF_COLORSPACE_CALGRAY:
+    case FPDF_COLORSPACE_SEPARATION:
+    case FPDF_COLORSPACE_INDEXED:
+      return 1;
+    case FPDF_COLORSPACE_DEVICERGB:
+    case FPDF_COLORSPACE_CALRGB:
+    case FPDF_COLORSPACE_LAB:
+      return 3;
+    case FPDF_COLORSPACE_DEVICECMYK:
+      return 4;
+    default:
+      return 0;
+  }
+}
+
 // Copies a PDFium bitmap into an EncodedImage as decoded pixels.
 bool BitmapToEncodedImage(FPDF_BITMAP bitmap, pdfv1::EncodedImage* out) {
   int format = FPDFBitmap_GetFormat(bitmap);
@@ -877,7 +899,14 @@ void FillImage(FPDF_PAGE page, FPDF_PAGEOBJECT obj, const FS_MATRIX& to_page,
   if (FPDFImageObj_GetImageMetadata(obj, page, &meta)) {
     image->set_source_width_px(meta.width);
     image->set_source_height_px(meta.height);
-    if (meta.bits_per_pixel > 0) image->set_bits_per_component(meta.bits_per_pixel);
+    // PDFium reports the whole pixel; the field is one component. A space
+    // whose component count PDFium cannot tell leaves it unset, not guessed.
+    const int components = ComponentsOf(meta.colorspace);
+    if (meta.bits_per_pixel > 0 && components > 0 &&
+        meta.bits_per_pixel % static_cast<unsigned int>(components) == 0) {
+      image->set_bits_per_component(meta.bits_per_pixel /
+                                    static_cast<unsigned int>(components));
+    }
     if (const char* cs = ColorspaceName(meta.colorspace)) {
       image->set_colorspace(cs);
     }
