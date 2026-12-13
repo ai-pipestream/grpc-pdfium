@@ -680,6 +680,8 @@ int main(int argc, char** argv) {
       Check(img.source_width_px() == 4 && img.source_height_px() == 4,
             "image intrinsic size");
       Check(img.colorspace() == "DeviceRGB", "image colorspace");
+      Check(img.has_bits_per_component() && img.bits_per_component() == 8,
+            "an 8-bit RGB image reports 8 bits per component, not 24 per pixel");
       Check(img.has_image() && !img.image().data().empty(),
             "image pixels included on request");
       Check(img.bbox().x1() > img.bbox().x0(), "image bbox spans");
@@ -1552,6 +1554,9 @@ int main(int argc, char** argv) {
     const ParsedStream whole = ParseAll(stub.get(), NestedFormsPdf(40), false);
     Check(whole.page.images_size() == 1 && whole.warnings.empty(),
           "nested forms: 40 levels are read whole, with no warning");
+    Check(whole.page.images_size() == 1 && whole.page.images(0).has_bits_per_component() &&
+              whole.page.images(0).bits_per_component() == 8,
+          "an 8-bit gray image reports 8 bits per component");
     const ParsedStream cut = ParseAll(stub.get(), NestedFormsPdf(41), false);
     Check(cut.page.images_size() == 0,
           "nested forms: pdfium reads nothing below 40 levels");
