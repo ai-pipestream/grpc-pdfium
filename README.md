@@ -67,10 +67,10 @@ character code, and words with no character box. PDFium's own line-break
 hyphen stays U+FFFE inside its cell; a glyph a font draws at character
 code 2 is not taken for one.
 
-A text cell set along the page's x axis also says where it is on its
-printed line (`src/word_measures.*`); text at an angle and words that run
-down the page in a vertical writing mode do not. `TextCell.line` numbers
-the page's lines in content order: a word continues the line of the word
+A text cell set upright along the page's x axis also says where it is on
+its printed line (`src/word_measures.*`); text that is at an angle, slanted
+or upside down, or in a vertical writing mode, does not. `TextCell.line`
+numbers the page's lines in content order: a word continues the line of the word
 before it when the two meet on one baseline and the space between them is
 at most four advances of the wider facing character (`src/text_lines.*`),
 so the dots of a leader and a label a column away are lines of their own.

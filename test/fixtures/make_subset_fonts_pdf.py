@@ -7,7 +7,12 @@ box for a letter neither font has, so asking either for its H answers 600.
 The page draws "abc" in /F1 at y 700 and "Iab" in /F2 at y 600, each with
 its baseline there at size 20. /F3 is /F1's program set in vertical
 writing (Identity-V); "cab" runs down the page from y 500, and "ba" in
-/F1 follows at y 100.
+/F1 follows at y 100. Then "c" alone in /F3, a column of one character.
+/F4 holds a, b and c and every printable ASCII character that is no letter
+or digit, but no capital: "Ha" at y 60 draws its H as the .notdef box. /F5
+is a Type 3 font whose glyphs are drawn upside down in glyph space, as some
+producers write them, and shown through a flipped text matrix, so that "ab"
+stands upright on the page at y 30.
 """
 
 from io import BytesIO
@@ -30,12 +35,15 @@ def box(height: int):
 
 
 def program(letters: str) -> bytes:
-    heights = {".notdef": 600, "I": 700, "a": 450, "b": 480, "c": 440}
-    order = [".notdef", *letters]
+    heights = {"I": 700, "a": 450, "b": 480, "c": 440}
+    names = {c: c if c.isalpha() else f"uni{ord(c):04X}" for c in letters}
+    order = [".notdef", *names.values()]
     fb = FontBuilder(1000, isTTF=True)
     fb.setupGlyphOrder(order)
-    fb.setupCharacterMap({ord(c): c for c in letters})
-    fb.setupGlyf({name: box(heights[name]) for name in order})
+    fb.setupCharacterMap({ord(c): name for c, name in names.items()})
+    # Every symbol has a height of its own, none of them the .notdef's.
+    glyphs = {name: box(heights.get(c, 100 + ord(c))) for c, name in names.items()}
+    fb.setupGlyf({".notdef": box(600), **glyphs})
     fb.setupHorizontalMetrics({name: (WIDTH, 50) for name in order})
     fb.setupHorizontalHeader(ascent=900, descent=-200)
     fb.setupNameTable({"familyName": "Subset", "styleName": "Regular"})
@@ -66,10 +74,14 @@ def descriptor(name: bytes, file: int) -> bytes:
 
 small = program("abc")
 capital = program("Iab")
+symbols = program("abc" + "".join(c for c in map(chr, range(33, 127)) if not c.isalnum()))
 content = (b"BT /F1 20 Tf 72 700 Td (abc) Tj ET\n"
            b"BT /F2 20 Tf 72 600 Td (Iab) Tj ET\n"
            b"BT /F3 20 Tf 300 500 Td <000300010002> Tj ET\n"
-           b"BT /F1 20 Tf 72 100 Td (ba) Tj ET")
+           b"BT /F1 20 Tf 72 100 Td (ba) Tj ET\n"
+           b"BT /F3 20 Tf 400 500 Td <0003> Tj ET\n"
+           b"BT /F4 20 Tf 72 60 Td (Ha) Tj ET\n"
+           b"BT /F5 1 Tf 20 0 0 -20 72 30 Tm (ab) Tj ET")
 to_unicode = (b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /Subset def"
               b" /CMapType 2 def 1 begincodespacerange <0000> <FFFF> endcodespacerange"
               b" 3 beginbfchar <0001> <0061> <0002> <0062> <0003> <0063> endbfchar"
@@ -78,7 +90,7 @@ objects = [
     b"<< /Type /Catalog /Pages 2 0 R >>",
     b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
     b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792]"
-    b" /Resources << /Font << /F1 5 0 R /F2 6 0 R /F3 7 0 R >> >> /Contents 4 0 R >>",
+    b" /Resources << /Font << /F1 5 0 R /F2 6 0 R /F3 7 0 R /F4 14 0 R /F5 17 0 R >> >> /Contents 4 0 R >>",
     stream(content),
     simple_font(b"ABCDEF+Subset", 8),
     simple_font(b"GHIJKL+Subset", 9),
@@ -92,6 +104,13 @@ objects = [
     stream(to_unicode),
     stream(small, b"/Length1 " + str(len(small)).encode() + b" "),
     stream(capital, b"/Length1 " + str(len(capital)).encode() + b" "),
+    simple_font(b"MNOPQR+Subset", 15),
+    descriptor(b"MNOPQR+Subset", 16),
+    stream(symbols, b"/Length1 " + str(len(symbols)).encode() + b" "),
+    b"<< /Type /Font /Subtype /Type3 /FontBBox [0 -900 500 200] /FontMatrix [0.001 0 0 0.001 0 0]"
+    b" /FirstChar 97 /LastChar 98 /Widths [500 500] /Resources << >>"
+    b" /Encoding << /Type /Encoding /Differences [97 /a /b] >> /CharProcs << /a 18 0 R /b 18 0 R >> >>",
+    stream(b"500 0 50 -450 450 0 d1 50 -450 400 450 re f"),
 ]
 out = bytearray(b"%PDF-1.4\n")
 offsets = []

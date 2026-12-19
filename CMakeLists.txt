@@ -70,13 +70,13 @@ endif()
 # GitHub-hosted runners cannot resolve the Forgejo host, and the per-file
 # sha256 pins below verify the bytes either way.
 # ---------------------------------------------------------------------------
-set(PDF_PROTOS_COMMIT "2ac057bba2f42a835a54bc2d1f8fbb5dd94ea667"
+set(PDF_PROTOS_COMMIT "9afb9cc73a52104572fded44063ec2a8ca40368f"
     CACHE STRING "parser-protos commit the contract comes from")
 set(PDF_PROTOS_BASE_URL
     "https://raw.githubusercontent.com/ai-pipestream/parser-protos/${PDF_PROTOS_COMMIT}/proto/ai/protomolt/parse/pdf/v1"
     CACHE STRING "base URL the contract proto files are downloaded from")
 set(PDF_PROTO_TYPES_SHA256
-    "a27e3fc55dc90374958d5702af242a75ab8411cb1b80e547722e698548146536"
+    "f26a63ce0d0922bb35cd693de6ad9714e519ab523d8c219c662ccde846594219"
     CACHE STRING "sha256 of pdf_backend_types.proto")
 set(PDF_PROTO_SERVICE_SHA256
     "c879d73aeacb6231d3ff8737602b362144629ebeaf6e4b9ad7754c1763eaf9cb"

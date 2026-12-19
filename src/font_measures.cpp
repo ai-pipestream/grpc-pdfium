@@ -16,10 +16,7 @@ constexpr char kFlatCapitals[] = "HIEFLTZKNMXBDPRUVWY";
 // for; the ascent is asked for at this size, so it is in thousandths.
 constexpr float kUnitsPerEm = 1000.0F;
 
-// Characters a font rarely carries without carrying every capital. A
-// letter a font does not have is drawn as its .notdef glyph, often a box
-// about as high as a capital, and PDFium does not say so. A capital drawn
-// like one of these is that glyph, not a capital.
+// Characters a font rarely carries without carrying every capital.
 constexpr char kRarelyCarried[] = "~^`{|}\\";
 
 struct OutlinePoint {
@@ -30,27 +27,54 @@ struct OutlinePoint {
 };
 using Outline = std::vector<OutlinePoint>;
 
-// The outline of `character`, in ems; empty when the font draws nothing.
+// How the font draws `character`, in ems, or null. The font owns it.
+FPDF_GLYPHPATH PathOf(FPDF_FONT font, char character) {
+  return FPDFFont_GetGlyphPath(font, static_cast<uint32_t>(character), kUnitsPerEm);
+}
+
+OutlinePoint PointOf(FPDF_GLYPHPATH path, int index) {
+  FPDF_PATHSEGMENT segment = FPDFGlyphPath_GetGlyphPathSegment(path, index);
+  OutlinePoint point;
+  if (!FPDFPathSegment_GetPoint(segment, &point.x, &point.y)) return point;
+  point.type = FPDFPathSegment_GetType(segment);
+  return point;
+}
+
+// The outline of `character`; empty when the font draws nothing.
 Outline OutlineOf(FPDF_FONT font, char character) {
   Outline outline;
-  FPDF_GLYPHPATH path =
-      FPDFFont_GetGlyphPath(font, static_cast<uint32_t>(character), kUnitsPerEm);
+  FPDF_GLYPHPATH path = PathOf(font, character);
   if (path == nullptr) return outline;
   const int count = FPDFGlyphPath_CountGlyphSegments(path);
-  for (int i = 0; i < count; ++i) {
-    FPDF_PATHSEGMENT segment = FPDFGlyphPath_GetGlyphPathSegment(path, i);
-    OutlinePoint point;
-    if (!FPDFPathSegment_GetPoint(segment, &point.x, &point.y)) continue;
-    point.type = FPDFPathSegment_GetType(segment);
-    outline.push_back(point);
-  }
+  for (int i = 0; i < count; ++i) outline.push_back(PointOf(path, i));
   return outline;
 }
 
-// Whether `outline` is what the font draws for a character it lacks.
-bool IsMissingGlyph(FPDF_FONT font, const Outline& outline) {
-  for (const char* rare = kRarelyCarried; *rare != '\0'; ++rare) {
-    if (OutlineOf(font, *rare) == outline) return true;
+// Whether the font draws `character` as `outline`.
+bool IsDrawnAs(FPDF_FONT font, char character, const Outline& outline) {
+  FPDF_GLYPHPATH path = PathOf(font, character);
+  if (path == nullptr) return false;
+  const int count = FPDFGlyphPath_CountGlyphSegments(path);
+  if (count < 0 || static_cast<size_t>(count) != outline.size()) return false;
+  for (int i = 0; i < count; ++i) {
+    if (PointOf(path, i) != outline[static_cast<size_t>(i)]) return false;
+  }
+  return true;
+}
+
+// Whether the font has no `capital` of its own, which it draws as
+// `outline`. A letter a font lacks is drawn as its .notdef glyph, often a
+// box about as high as a capital, and PDFium does not say so. But every
+// character the font lacks is drawn like that, so the box turns up for two
+// others at least. One other proves nothing: PDFium looks a character that
+// a re-encoded subset lacks up by its code, where the subset may keep the
+// capital.
+bool IsMissing(FPDF_FONT font, char capital, const Outline& outline) {
+  int alike = 0;
+  for (const char* others : {kRarelyCarried, kFlatCapitals}) {
+    for (const char* other = others; *other != '\0'; ++other) {
+      if (*other != capital && IsDrawnAs(font, *other, outline) && ++alike == 2) return true;
+    }
   }
   return false;
 }
@@ -71,7 +95,7 @@ std::optional<double> CapHeight(FPDF_FONT font, double ascent) {
   if (IsSharedStandIn(font)) return std::nullopt;
   for (const char* capital = kFlatCapitals; *capital != '\0'; ++capital) {
     const Outline outline = OutlineOf(font, *capital);
-    if (outline.empty() || IsMissingGlyph(font, outline)) continue;
+    if (outline.empty() || IsMissing(font, *capital, outline)) continue;
     const double top = std::ranges::max(outline, {}, &OutlinePoint::y).y;
     if (!(top > 0)) continue;
     const double share = top / ascent;

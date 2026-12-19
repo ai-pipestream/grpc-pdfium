@@ -99,6 +99,16 @@ void CheckPages() {
              "BT /F1 12 Tf 72 700 Td (Left) Tj ET BT /F1 12 Tf 0 1 -1 0 110 700 Tm (Up) Tj ET "
              "BT /F1 12 Tf 120 700 Td (Right) Tj ET",
              "Left@0 Up@- Right@1");
+  // PDFium reports no angle for these three.
+  CheckLines("text set upside down through its matrix is on no line",
+             "BT /F1 1 Tf 12 0 0 -12 72 700 Tm (Flip) Tj ET BT /F1 12 Tf 120 700 Td (Next) Tj ET",
+             "Flip@- Next@0");
+  CheckLines("nor is text mirrored by its matrix at a normal size",
+             "BT /F1 12 Tf 1 0 0 -1 72 700 Tm (Flip) Tj ET BT /F1 12 Tf 120 700 Td (Next) Tj ET",
+             "Flip@- Next@0");
+  CheckLines("nor is text whose baseline climbs while its letters stand straight",
+             "BT /F1 12 Tf 1 0.05 0 1 72 700 Tm (Climb) Tj ET BT /F1 12 Tf 120 700 Td (Next) Tj ET",
+             "Climb@- Next@0");
 
   const std::vector<pdfv1::TextCell> plain =
       Cells(OnePagePdf("BT /F1 12 Tf 72 700 Td (Total) Tj ET"));
@@ -128,7 +138,7 @@ void CheckPages() {
   const std::vector<pdfv1::TextCell> turned =
       Cells(OnePagePdf("BT /F1 12 Tf 0 1 -1 0 110 700 Tm (Up) Tj ET"));
   Check(turned.size() == 1 && !turned[0].has_line() && !turned[0].has_baseline() &&
-            !turned[0].has_ascent() && !turned[0].has_cap_height(),
+            !turned[0].has_ascent() && !turned[0].has_descent() && !turned[0].has_cap_height(),
         "text set at an angle carries no line and no measures");
 }
 
@@ -174,15 +184,17 @@ void CheckCapitalsOutsideTheAscent() {
 // font does not have (test/fixtures/make_subset_fonts_pdf.py): the box is no
 // capital, and the first capital the font does have is the one measured.
 // Then a word in vertical writing: it runs down the page, so it is on no
-// line and carries no measures, and it ends the line before it.
+// line and carries no measures, and it ends the line before it. So is one
+// character in vertical writing on its own. Text in a Type 3 font is
+// upright when its glyphs and its matrix are both flipped.
 void CheckSubsetFonts(const std::string& fixtures) {
   std::ifstream file(fixtures + "/subset-fonts.pdf", std::ios::binary);
   Check(file.good(), "subset-fonts.pdf opens");
   const std::vector<pdfv1::TextCell> cells =
       Cells({std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()});
   const std::string lines = Lines(cells);
-  Check(lines == "abc@0 Iab@1 cab@- ba@2", "the lines of the subset page: got " + lines);
-  if (cells.size() != 4) return;
+  Check(lines == "abc@0 Iab@1 cab@- ba@2 c@- Ha@3 ab@4", "the lines of the subset page: got " + lines);
+  if (cells.size() != 7) return;
   Check(Near(cells[0].ascent(), 18) && !cells[0].has_cap_height(),
         "a subset without capitals has no capital height: got " +
             std::to_string(cells[0].has_cap_height() ? cells[0].cap_height() : -1.0));
@@ -193,6 +205,13 @@ void CheckSubsetFonts(const std::string& fixtures) {
             !cells[2].has_cap_height(),
         "a word in vertical writing carries no measures: got descent " +
             std::to_string(cells[2].descent()));
+  Check(!cells[4].has_baseline() && !cells[4].has_ascent() && !cells[4].has_descent() &&
+            !cells[4].has_cap_height(),
+        "nor does a single character in vertical writing");
+  Check(Near(cells[5].ascent(), 18) && !cells[5].has_cap_height(),
+        "a subset with every symbol but no capitals has no capital height: got " +
+            std::to_string(cells[5].has_cap_height() ? cells[5].cap_height() : -1.0));
+  Check(Near(cells[6].baseline(), 30), "the Type 3 word sits on its baseline");
 }
 
 // A word pdfium joins across a line-end hyphen has a box over both lines.

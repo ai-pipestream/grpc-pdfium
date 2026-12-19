@@ -11,11 +11,13 @@
 namespace grpc_pdfium {
 
 // What a text cell says of its place on a printed line, for a word set
-// along the page's x axis: the line it is on (TextCell.line), its baseline
-// (where its first character sits), and the ascent, descent and capital
-// height of that character's font (font_measures.h) at the size it is drawn.
-// A word set at an angle or down the page gets none of these, and the word
-// after it starts a line. One instance per page, fed the words in content order.
+// upright along the page's x axis: the line it is on (TextCell.line), its
+// baseline (where its first character sits), and the ascent, descent and
+// capital height of that character's font (font_measures.h) at the size it
+// is drawn.
+// A word that is at an angle, slanted, upside down or in a vertical writing
+// mode gets none of these, and the word after it starts a line. One
+// instance per page, fed the words in content order.
 class WordMeasures {
  public:
   // `first` and `last` are the word's first and last characters on
