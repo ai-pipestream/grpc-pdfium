@@ -161,6 +161,24 @@ void CheckFontWithoutCapitals() {
   }
 }
 
+// A descriptor with /Descent and no /Ascent gives no ascent to read. The
+// three measures stay unset; the cell still has its line and baseline.
+void CheckDescriptorWithoutAscent() {
+  const std::string descriptor =
+      "/FontDescriptor << /Type /FontDescriptor /FontName /Helvetica /Flags 32 "
+      "/FontBBox [-166 -225 1000 931] /ItalicAngle 0 /Descent -200 /StemV 88 >>";
+  const std::vector<pdfv1::TextCell> cells =
+      Cells(OnePagePdf("BT /F2 10 Tf 72 700 Td (Total) Tj ET", "", "Helvetica", descriptor));
+  Check(cells.size() == 1, "one cell with Descent and no Ascent: got " + std::to_string(cells.size()));
+  if (cells.size() != 1) return;
+  const pdfv1::TextCell& cell = cells[0];
+  Check(cell.has_line() && cell.has_baseline(), "the cell keeps its line and baseline");
+  Check(!cell.has_ascent() && !cell.has_descent() && !cell.has_cap_height(),
+        "and has no font measures: ascent " +
+            std::to_string(cell.has_ascent() ? cell.ascent() : -1.0) + " descent " +
+            std::to_string(cell.has_descent() ? cell.descent() : -1.0));
+}
+
 // A font whose descriptor declares no /CapHeight and an ascent its
 // capitals do not fit: Helvetica's H rises 718 thousandths, above a
 // declared ascent of 500 and below 5 percent of one of 20000. The measured
@@ -307,6 +325,7 @@ int main(int argc, char** argv) {
   CheckRule();
   CheckPages();
   CheckFontWithoutCapitals();
+  CheckDescriptorWithoutAscent();
   CheckCapitalsOutsideTheAscent();
   CheckSubsetFonts(argv[1]);
   CheckHyphenatedWord();
