@@ -12,7 +12,8 @@ writing (Identity-V); "cab" runs down the page from y 500, and "ba" in
 or digit, but no capital: "Ha" at y 60 draws its H as the .notdef box. /F5
 is a Type 3 font whose glyphs are drawn upside down in glyph space, as some
 producers write them, and shown through a flipped text matrix, so that "ab"
-stands upright on the page at y 30.
+stands upright on the page at y 30. /F6 holds every printable ASCII character
+but H, its capitals 700 high: "Ha" at y 200 draws its H as the .notdef box.
 """
 
 from io import BytesIO
@@ -24,12 +25,12 @@ from fontTools.pens.ttGlyphPen import TTGlyphPen
 WIDTH = 500
 
 
-def box(height: int):
+def box(height: int, right: int = 450):
     pen = TTGlyphPen(None)
     pen.moveTo((50, 0))
     pen.lineTo((50, height))
-    pen.lineTo((450, height))
-    pen.lineTo((450, 0))
+    pen.lineTo((right, height))
+    pen.lineTo((right, 0))
     pen.closePath()
     return pen.glyph()
 
@@ -43,6 +44,8 @@ def program(letters: str) -> bytes:
     fb.setupCharacterMap({ord(c): name for c, name in names.items()})
     # Every symbol has a height of its own, none of them the .notdef's.
     glyphs = {name: box(heights.get(c, 100 + ord(c))) for c, name in names.items()}
+    # The capitals share a height, and no two are drawn alike.
+    glyphs |= {name: box(700, 300 + ord(c)) for c, name in names.items() if c.isupper() and c != "I"}
     fb.setupGlyf({".notdef": box(600), **glyphs})
     fb.setupHorizontalMetrics({name: (WIDTH, 50) for name in order})
     fb.setupHorizontalHeader(ascent=900, descent=-200)
@@ -75,13 +78,15 @@ def descriptor(name: bytes, file: int) -> bytes:
 small = program("abc")
 capital = program("Iab")
 symbols = program("abc" + "".join(c for c in map(chr, range(33, 127)) if not c.isalnum()))
+no_h = program("".join(c for c in map(chr, range(33, 127)) if c != "H"))
 content = (b"BT /F1 20 Tf 72 700 Td (abc) Tj ET\n"
            b"BT /F2 20 Tf 72 600 Td (Iab) Tj ET\n"
            b"BT /F3 20 Tf 300 500 Td <000300010002> Tj ET\n"
            b"BT /F1 20 Tf 72 100 Td (ba) Tj ET\n"
            b"BT /F3 20 Tf 400 500 Td <0003> Tj ET\n"
            b"BT /F4 20 Tf 72 60 Td (Ha) Tj ET\n"
-           b"BT /F5 1 Tf 20 0 0 -20 72 30 Tm (ab) Tj ET")
+           b"BT /F5 1 Tf 20 0 0 -20 72 30 Tm (ab) Tj ET\n"
+           b"BT /F6 20 Tf 72 200 Td (Ha) Tj ET")
 to_unicode = (b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /Subset def"
               b" /CMapType 2 def 1 begincodespacerange <0000> <FFFF> endcodespacerange"
               b" 3 beginbfchar <0001> <0061> <0002> <0062> <0003> <0063> endbfchar"
@@ -90,7 +95,7 @@ objects = [
     b"<< /Type /Catalog /Pages 2 0 R >>",
     b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
     b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792]"
-    b" /Resources << /Font << /F1 5 0 R /F2 6 0 R /F3 7 0 R /F4 14 0 R /F5 17 0 R >> >> /Contents 4 0 R >>",
+    b" /Resources << /Font << /F1 5 0 R /F2 6 0 R /F3 7 0 R /F4 14 0 R /F5 17 0 R /F6 19 0 R >> >> /Contents 4 0 R >>",
     stream(content),
     simple_font(b"ABCDEF+Subset", 8),
     simple_font(b"GHIJKL+Subset", 9),
@@ -111,6 +116,9 @@ objects = [
     b" /FirstChar 97 /LastChar 98 /Widths [500 500] /Resources << >>"
     b" /Encoding << /Type /Encoding /Differences [97 /a /b] >> /CharProcs << /a 18 0 R /b 18 0 R >> >>",
     stream(b"500 0 50 -450 450 0 d1 50 -450 400 450 re f"),
+    simple_font(b"STUVWX+Subset", 20),
+    descriptor(b"STUVWX+Subset", 21),
+    stream(no_h, b"/Length1 " + str(len(no_h)).encode() + b" "),
 ]
 out = bytearray(b"%PDF-1.4\n")
 offsets = []

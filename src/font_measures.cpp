@@ -1,6 +1,7 @@
 #include "font_measures.h"
 
 #include <algorithm>
+#include <cmath>
 #include <string_view>
 #include <vector>
 
@@ -19,6 +20,10 @@ constexpr float kUnitsPerEm = 1000.0F;
 // Characters a font rarely carries without carrying every capital.
 constexpr char kRarelyCarried[] = "~^`{|}\\";
 
+// Two capitals of one font rise as high when their heights differ by no
+// more than this share.
+constexpr double kSameHeight = 0.01;
+
 struct OutlinePoint {
   int type = 0;
   float x = 0;
@@ -26,11 +31,6 @@ struct OutlinePoint {
   bool operator==(const OutlinePoint&) const = default;
 };
 using Outline = std::vector<OutlinePoint>;
-
-// How the font draws `character`, in ems, or null. The font owns it.
-FPDF_GLYPHPATH PathOf(FPDF_FONT font, char character) {
-  return FPDFFont_GetGlyphPath(font, static_cast<uint32_t>(character), kUnitsPerEm);
-}
 
 OutlinePoint PointOf(FPDF_GLYPHPATH path, int index) {
   FPDF_PATHSEGMENT segment = FPDFGlyphPath_GetGlyphPathSegment(path, index);
@@ -40,43 +40,56 @@ OutlinePoint PointOf(FPDF_GLYPHPATH path, int index) {
   return point;
 }
 
-// The outline of `character`; empty when the font draws nothing.
+// How the font draws `character`, in ems; empty when it draws nothing.
 Outline OutlineOf(FPDF_FONT font, char character) {
   Outline outline;
-  FPDF_GLYPHPATH path = PathOf(font, character);
+  // The font owns the path.
+  FPDF_GLYPHPATH path =
+      FPDFFont_GetGlyphPath(font, static_cast<uint32_t>(character), kUnitsPerEm);
   if (path == nullptr) return outline;
   const int count = FPDFGlyphPath_CountGlyphSegments(path);
   for (int i = 0; i < count; ++i) outline.push_back(PointOf(path, i));
   return outline;
 }
 
-// Whether the font draws `character` as `outline`.
-bool IsDrawnAs(FPDF_FONT font, char character, const Outline& outline) {
-  FPDF_GLYPHPATH path = PathOf(font, character);
-  if (path == nullptr) return false;
-  const int count = FPDFGlyphPath_CountGlyphSegments(path);
-  if (count < 0 || static_cast<size_t>(count) != outline.size()) return false;
-  for (int i = 0; i < count; ++i) {
-    if (PointOf(path, i) != outline[static_cast<size_t>(i)]) return false;
-  }
-  return true;
+std::vector<Outline> OutlinesOf(FPDF_FONT font, std::string_view characters) {
+  std::vector<Outline> outlines;
+  outlines.reserve(characters.size());
+  for (const char character : characters) outlines.push_back(OutlineOf(font, character));
+  return outlines;
 }
 
-// Whether the font has no `capital` of its own, which it draws as
-// `outline`. A letter a font lacks is drawn as its .notdef glyph, often a
-// box about as high as a capital, and PDFium does not say so. But every
-// character the font lacks is drawn like that, so the box turns up for two
-// others at least. One other proves nothing: PDFium looks a character that
-// a re-encoded subset lacks up by its code, where the subset may keep the
-// capital.
-bool IsMissing(FPDF_FONT font, char capital, const Outline& outline) {
-  int alike = 0;
-  for (const char* others : {kRarelyCarried, kFlatCapitals}) {
-    for (const char* other = others; *other != '\0'; ++other) {
-      if (*other != capital && IsDrawnAs(font, *other, outline) && ++alike == 2) return true;
-    }
+double TopOf(const Outline& outline) {
+  return outline.empty() ? 0 : std::ranges::max(outline, {}, &OutlinePoint::y).y;
+}
+
+// How high the font's capitals rise, in ems, or 0 when it has none. A
+// letter a font lacks is drawn as its .notdef glyph, often a box about as
+// high as a capital, and PDFium does not say so. Two things tell the box
+// from a capital:
+//  - Every character the font lacks is drawn as that box, so a capital
+//    drawn like two other characters is missing. One other proves nothing:
+//    PDFium looks a character that a re-encoded subset lacks up by its
+//    code, where the subset may keep the capital.
+//  - A font that lacks hardly any character has most of the capitals, and
+//    those rise to one height. It is the font's, whatever a capital before
+//    them is drawn as.
+double CapitalTop(FPDF_FONT font) {
+  const std::vector<Outline> capitals = OutlinesOf(font, kFlatCapitals);
+  const std::vector<Outline> rare = OutlinesOf(font, kRarelyCarried);
+  double first = 0;
+  for (const Outline& capital : capitals) {
+    const double top = TopOf(capital);
+    if (!(top > 0)) continue;
+    // The capital itself is among the capitals drawn like it.
+    if (std::ranges::count(capitals, capital) + std::ranges::count(rare, capital) > 2) continue;
+    const auto as_high = std::ranges::count_if(capitals, [&](const Outline& other) {
+      return other != capital && std::fabs(TopOf(other) - top) <= kSameHeight * top;
+    });
+    if (2 * static_cast<size_t>(as_high) >= capitals.size()) return top;
+    if (first == 0) first = top;
   }
-  return false;
+  return first;
 }
 
 // Whether `font` is drawn in one of PDFium's multiple-master stand-ins,
@@ -93,16 +106,10 @@ bool IsSharedStandIn(FPDF_FONT font) {
 
 std::optional<double> CapHeight(FPDF_FONT font, double ascent) {
   if (IsSharedStandIn(font)) return std::nullopt;
-  for (const char* capital = kFlatCapitals; *capital != '\0'; ++capital) {
-    const Outline outline = OutlineOf(font, *capital);
-    if (outline.empty() || IsMissing(font, *capital, outline)) continue;
-    const double top = std::ranges::max(outline, {}, &OutlinePoint::y).y;
-    if (!(top > 0)) continue;
-    const double share = top / ascent;
-    if (0.05 <= share && share <= 1.0) return top;
-    return std::nullopt;
-  }
-  return std::nullopt;
+  const double top = CapitalTop(font);
+  const double share = top / ascent;
+  if (!(0.05 <= share && share <= 1.0)) return std::nullopt;
+  return top;
 }
 
 FontMeasures Measure(FPDF_FONT font) {

@@ -9,10 +9,9 @@
 namespace grpc_pdfium {
 namespace {
 
-// How far a baseline may climb and still be level, and how far PDFium's
-// angle may be off zero, in radians either side of a full turn.
+// How far a baseline may climb, and a letter lean, for what the text runs
+// to the right and still be level and upright.
 constexpr double kLevel = 1e-3;
-constexpr double kTurn = 6.283185307179586;
 
 // A character sits on the baseline its text is drawn on, to this share of
 // its em. In a vertical writing mode it hangs from it by most of one.
@@ -44,15 +43,18 @@ bool HasFontProgram(FPDF_FONT font) {
 
 // Whether the character is set upright along the page's x axis: its
 // baseline runs level to the right, its letters are neither slanted nor
-// turned over, and it stands on that baseline. PDFium's angle alone does
-// not tell: it is 0 for text set upside down, for a baseline that climbs
-// under letters that stand straight, and for a vertical writing mode.
+// turned over, and it stands on that baseline. The font size counts with
+// the matrix, since a negative one turns the text half around. PDFium's
+// angle does not tell: it is that of the matrix alone, and 0 for text set
+// upside down, for a baseline that climbs under letters that stand
+// straight, and for a vertical writing mode.
 bool IsUpright(FPDF_TEXTPAGE text_page, int index, const CharPlacement& placed) {
-  const double angle = FPDFText_GetCharAngle(text_page, index);
-  if (angle < 0 || (angle > kLevel && angle < kTurn - kLevel)) return false;
   FS_MATRIX matrix;
   if (!FPDFText_GetMatrix(text_page, index, &matrix)) return false;
+  const double run = FPDFText_GetFontSize(text_page, index) * static_cast<double>(matrix.a);
+  if (!(run > 0)) return false;
   if (std::fabs(matrix.b) > kLevel * std::fabs(matrix.a)) return false;
+  if (std::fabs(matrix.c) > kLevel * std::fabs(matrix.a)) return false;
   const double em = EmHeight(text_page, index);
   if (em < 0 && HasFontProgram(FontOf(text_page, index))) return false;
   // The matrix places the text's baseline; the origin is the character's.

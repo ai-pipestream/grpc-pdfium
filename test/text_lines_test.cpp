@@ -99,7 +99,7 @@ void CheckPages() {
              "BT /F1 12 Tf 72 700 Td (Left) Tj ET BT /F1 12 Tf 0 1 -1 0 110 700 Tm (Up) Tj ET "
              "BT /F1 12 Tf 120 700 Td (Right) Tj ET",
              "Left@0 Up@- Right@1");
-  // PDFium reports no angle for these three.
+  // PDFium reports no angle for these four.
   CheckLines("text set upside down through its matrix is on no line",
              "BT /F1 1 Tf 12 0 0 -12 72 700 Tm (Flip) Tj ET BT /F1 12 Tf 120 700 Td (Next) Tj ET",
              "Flip@- Next@0");
@@ -109,6 +109,12 @@ void CheckPages() {
   CheckLines("nor is text whose baseline climbs while its letters stand straight",
              "BT /F1 12 Tf 1 0.05 0 1 72 700 Tm (Climb) Tj ET BT /F1 12 Tf 120 700 Td (Next) Tj ET",
              "Climb@- Next@0");
+  CheckLines("nor is text turned half around by a negative size and a mirroring matrix",
+             "BT /F1 -12 Tf 1 0 0 -1 72 700 Tm (Neg) Tj ET BT /F1 12 Tf 90 700 Td (Next) Tj ET",
+             "Neg@- Next@0");
+  // Nor does it tell of a negative size that its matrix turns back.
+  CheckLines("text its size and its matrix both turn half around is upright",
+             "BT /F1 -12 Tf -1 0 0 -1 72 700 Tm (Both ways) Tj ET", "Both@0 ways@0");
 
   const std::vector<pdfv1::TextCell> plain =
       Cells(OnePagePdf("BT /F1 12 Tf 72 700 Td (Total) Tj ET"));
@@ -193,8 +199,8 @@ void CheckSubsetFonts(const std::string& fixtures) {
   const std::vector<pdfv1::TextCell> cells =
       Cells({std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()});
   const std::string lines = Lines(cells);
-  Check(lines == "abc@0 Iab@1 cab@- ba@2 c@- Ha@3 ab@4", "the lines of the subset page: got " + lines);
-  if (cells.size() != 7) return;
+  Check(lines == "abc@0 Iab@1 cab@- ba@2 c@- Ha@3 ab@4 Ha@5", "the lines of the subset page: got " + lines);
+  if (cells.size() != 8) return;
   Check(Near(cells[0].ascent(), 18) && !cells[0].has_cap_height(),
         "a subset without capitals has no capital height: got " +
             std::to_string(cells[0].has_cap_height() ? cells[0].cap_height() : -1.0));
@@ -212,6 +218,9 @@ void CheckSubsetFonts(const std::string& fixtures) {
         "a subset with every symbol but no capitals has no capital height: got " +
             std::to_string(cells[5].has_cap_height() ? cells[5].cap_height() : -1.0));
   Check(Near(cells[6].baseline(), 30), "the Type 3 word sits on its baseline");
+  Check(cells[7].has_cap_height() && Near(cells[7].cap_height(), 14),
+        "a subset that lacks only H is measured by its other capitals: got " +
+            std::to_string(cells[7].has_cap_height() ? cells[7].cap_height() : -1.0));
 }
 
 // A word pdfium joins across a line-end hyphen has a box over both lines.
