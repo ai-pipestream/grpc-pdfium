@@ -71,25 +71,27 @@ double TopOf(const Outline& outline) {
 //    drawn like two other characters is missing. One other proves nothing:
 //    PDFium looks a character that a re-encoded subset lacks up by its
 //    code, where the subset may keep the capital.
-//  - A font that lacks hardly any character has most of the capitals, and
-//    those rise to one height. It is the font's, whatever a capital before
-//    them is drawn as.
+//  - A font's flat capitals rise to one height. What most of those left
+//    rise to is the font's, whatever the first of them is drawn as.
 double CapitalTop(FPDF_FONT font) {
   const std::vector<Outline> capitals = OutlinesOf(font, kFlatCapitals);
   const std::vector<Outline> rare = OutlinesOf(font, kRarelyCarried);
-  double first = 0;
-  for (const Outline& capital : capitals) {
-    const double top = TopOf(capital);
+  std::vector<double> tops;
+  for (auto capital = capitals.begin(); capital != capitals.end(); ++capital) {
+    const double top = TopOf(*capital);
     if (!(top > 0)) continue;
+    // Two letters the font lacks are one box, with one say in the height.
+    if (std::find(capitals.begin(), capital, *capital) != capital) continue;
     // The capital itself is among the capitals drawn like it.
-    if (std::ranges::count(capitals, capital) + std::ranges::count(rare, capital) > 2) continue;
-    const auto as_high = std::ranges::count_if(capitals, [&](const Outline& other) {
-      return other != capital && std::fabs(TopOf(other) - top) <= kSameHeight * top;
-    });
-    if (2 * static_cast<size_t>(as_high) >= capitals.size()) return top;
-    if (first == 0) first = top;
+    if (std::ranges::count(capitals, *capital) + std::ranges::count(rare, *capital) > 2) continue;
+    tops.push_back(top);
   }
-  return first;
+  for (const double top : tops) {
+    const auto as_high = std::ranges::count_if(
+        tops, [top](double other) { return std::fabs(other - top) <= kSameHeight * top; });
+    if (2 * static_cast<size_t>(as_high) > tops.size()) return top;
+  }
+  return tops.empty() ? 0 : tops.front();
 }
 
 // Whether `font` is drawn in one of PDFium's multiple-master stand-ins,

@@ -199,8 +199,8 @@ void CheckSubsetFonts(const std::string& fixtures) {
   const std::vector<pdfv1::TextCell> cells =
       Cells({std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()});
   const std::string lines = Lines(cells);
-  Check(lines == "abc@0 Iab@1 cab@- ba@2 c@- Ha@3 ab@4 Ha@5", "the lines of the subset page: got " + lines);
-  if (cells.size() != 8) return;
+  Check(lines == "abc@0 Iab@1 cab@- ba@2 c@- Ha@3 ab@4 Ha@5 Ta@6 Ta@7", "the lines of the subset page: got " + lines);
+  if (cells.size() != 10) return;
   Check(Near(cells[0].ascent(), 18) && !cells[0].has_cap_height(),
         "a subset without capitals has no capital height: got " +
             std::to_string(cells[0].has_cap_height() ? cells[0].cap_height() : -1.0));
@@ -221,6 +221,12 @@ void CheckSubsetFonts(const std::string& fixtures) {
   Check(cells[7].has_cap_height() && Near(cells[7].cap_height(), 14),
         "a subset that lacks only H is measured by its other capitals: got " +
             std::to_string(cells[7].has_cap_height() ? cells[7].cap_height() : -1.0));
+  Check(cells[8].has_cap_height() && Near(cells[8].cap_height(), 14),
+        "a font addressed by glyph is measured by its capitals: got " +
+            std::to_string(cells[8].has_cap_height() ? cells[8].cap_height() : -1.0));
+  Check(cells[9].has_cap_height() && Near(cells[9].cap_height(), 14),
+        "a subset that lacks H and draws four capitals is measured by those: got " +
+            std::to_string(cells[9].has_cap_height() ? cells[9].cap_height() : -1.0));
 }
 
 // A word pdfium joins across a line-end hyphen has a box over both lines.

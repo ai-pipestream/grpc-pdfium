@@ -14,6 +14,9 @@ is a Type 3 font whose glyphs are drawn upside down in glyph space, as some
 producers write them, and shown through a flipped text matrix, so that "ab"
 stands upright on the page at y 30. /F6 holds every printable ASCII character
 but H, its capitals 700 high: "Ha" at y 200 draws its H as the .notdef box.
+/F7 is /F6's program addressed by glyph (Identity-H): "Ta" at y 170. /F8 is
+/F6's with every capital but E, F, L and T left empty, as a subsetter that
+keeps the character map leaves them: "Ta" at y 140.
 """
 
 from io import BytesIO
@@ -35,7 +38,7 @@ def box(height: int, right: int = 450):
     return pen.glyph()
 
 
-def program(letters: str) -> bytes:
+def program(letters: str, emptied: str = "") -> bytes:
     heights = {"I": 700, "a": 450, "b": 480, "c": 440}
     names = {c: c if c.isalpha() else f"uni{ord(c):04X}" for c in letters}
     order = [".notdef", *names.values()]
@@ -46,6 +49,7 @@ def program(letters: str) -> bytes:
     glyphs = {name: box(heights.get(c, 100 + ord(c))) for c, name in names.items()}
     # The capitals share a height, and no two are drawn alike.
     glyphs |= {name: box(700, 300 + ord(c)) for c, name in names.items() if c.isupper() and c != "I"}
+    glyphs |= {names[c]: TTGlyphPen(None).glyph() for c in emptied}
     fb.setupGlyf({".notdef": box(600), **glyphs})
     fb.setupHorizontalMetrics({name: (WIDTH, 50) for name in order})
     fb.setupHorizontalHeader(ascent=900, descent=-200)
@@ -78,7 +82,10 @@ def descriptor(name: bytes, file: int) -> bytes:
 small = program("abc")
 capital = program("Iab")
 symbols = program("abc" + "".join(c for c in map(chr, range(33, 127)) if not c.isalnum()))
-no_h = program("".join(c for c in map(chr, range(33, 127)) if c != "H"))
+but_h = "".join(c for c in map(chr, range(33, 127)) if c != "H")
+no_h = program(but_h)
+emptied = program(but_h, "ABCDGIJKMNOPQRSUVWXYZ")
+gids = {c: but_h.index(c) + 1 for c in "Ta"}  # .notdef is glyph 0
 content = (b"BT /F1 20 Tf 72 700 Td (abc) Tj ET\n"
            b"BT /F2 20 Tf 72 600 Td (Iab) Tj ET\n"
            b"BT /F3 20 Tf 300 500 Td <000300010002> Tj ET\n"
@@ -86,16 +93,22 @@ content = (b"BT /F1 20 Tf 72 700 Td (abc) Tj ET\n"
            b"BT /F3 20 Tf 400 500 Td <0003> Tj ET\n"
            b"BT /F4 20 Tf 72 60 Td (Ha) Tj ET\n"
            b"BT /F5 1 Tf 20 0 0 -20 72 30 Tm (ab) Tj ET\n"
-           b"BT /F6 20 Tf 72 200 Td (Ha) Tj ET")
+           b"BT /F6 20 Tf 72 200 Td (Ha) Tj ET\n"
+           b"BT /F7 20 Tf 72 170 Td <%04X%04X> Tj ET\n"
+           b"BT /F8 20 Tf 72 140 Td (Ta) Tj ET" % (gids["T"], gids["a"]))
 to_unicode = (b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /Subset def"
               b" /CMapType 2 def 1 begincodespacerange <0000> <FFFF> endcodespacerange"
               b" 3 beginbfchar <0001> <0061> <0002> <0062> <0003> <0063> endbfchar"
               b" endcmap end end")
+to_unicode_h = (b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /Subset def"
+                b" /CMapType 2 def 1 begincodespacerange <0000> <FFFF> endcodespacerange"
+                b" 2 beginbfchar <%04X> <0054> <%04X> <0061> endbfchar"
+                b" endcmap end end" % (gids["T"], gids["a"]))
 objects = [
     b"<< /Type /Catalog /Pages 2 0 R >>",
     b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
     b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792]"
-    b" /Resources << /Font << /F1 5 0 R /F2 6 0 R /F3 7 0 R /F4 14 0 R /F5 17 0 R /F6 19 0 R >> >> /Contents 4 0 R >>",
+    b" /Resources << /Font << /F1 5 0 R /F2 6 0 R /F3 7 0 R /F4 14 0 R /F5 17 0 R /F6 19 0 R /F7 22 0 R /F8 25 0 R >> >> /Contents 4 0 R >>",
     stream(content),
     simple_font(b"ABCDEF+Subset", 8),
     simple_font(b"GHIJKL+Subset", 9),
@@ -119,6 +132,15 @@ objects = [
     simple_font(b"STUVWX+Subset", 20),
     descriptor(b"STUVWX+Subset", 21),
     stream(no_h, b"/Length1 " + str(len(no_h)).encode() + b" "),
+    b"<< /Type /Font /Subtype /Type0 /BaseFont /STUVWX+Subset /Encoding /Identity-H"
+    b" /DescendantFonts [23 0 R] /ToUnicode 24 0 R >>",
+    b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /STUVWX+Subset"
+    b" /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>"
+    b" /CIDToGIDMap /Identity /DW 500 /FontDescriptor 20 0 R >>",
+    stream(to_unicode_h),
+    simple_font(b"YZABCD+Subset", 26),
+    descriptor(b"YZABCD+Subset", 27),
+    stream(emptied, b"/Length1 " + str(len(emptied)).encode() + b" "),
 ]
 out = bytearray(b"%PDF-1.4\n")
 offsets = []
