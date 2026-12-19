@@ -78,8 +78,9 @@ so the dots of a leader and a label a column away are lines of their own.
 font says it reaches above and below it, at the size the word is drawn,
 and `cap_height` is how high its flat capitals rise. PDFium
 has no call for a font's capital height, so it is measured from the
-outline of a flat-topped capital (`src/font_measures.*`); a font that
-draws none carries no `cap_height`, and the `.notdef` glyph PDFium draws
+outlines of the flat-topped capitals, as the height most of them rise to
+(`src/font_measures.*`); a font that draws none, or whose capitals agree on
+none, carries no `cap_height`, and the `.notdef` glyph PDFium draws
 for a letter a subset lacks is not taken for a capital.
 Nor does a font drawn in one of PDFium's multiple-master stand-in
 faces (a font the file does not embed and PDFium does not know by name)

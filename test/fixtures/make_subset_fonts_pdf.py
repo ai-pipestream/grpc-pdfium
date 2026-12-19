@@ -16,7 +16,8 @@ stands upright on the page at y 30. /F6 holds every printable ASCII character
 but H, its capitals 700 high: "Ha" at y 200 draws its H as the .notdef box.
 /F7 is /F6's program addressed by glyph (Identity-H): "Ta" at y 170. /F8 is
 /F6's with every capital but E, F, L and T left empty, as a subsetter that
-keeps the character map leaves them: "Ta" at y 140.
+keeps the character map leaves them: "Ta" at y 140. /F9 is /F7 with a
+character map that calls the a an H: "TH" at y 110, in capitals of two heights.
 """
 
 from io import BytesIO
@@ -95,7 +96,8 @@ content = (b"BT /F1 20 Tf 72 700 Td (abc) Tj ET\n"
            b"BT /F5 1 Tf 20 0 0 -20 72 30 Tm (ab) Tj ET\n"
            b"BT /F6 20 Tf 72 200 Td (Ha) Tj ET\n"
            b"BT /F7 20 Tf 72 170 Td <%04X%04X> Tj ET\n"
-           b"BT /F8 20 Tf 72 140 Td (Ta) Tj ET" % (gids["T"], gids["a"]))
+           b"BT /F8 20 Tf 72 140 Td (Ta) Tj ET\n"
+           b"BT /F9 20 Tf 72 110 Td <%04X%04X> Tj ET" % (gids["T"], gids["a"], gids["T"], gids["a"]))
 to_unicode = (b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /Subset def"
               b" /CMapType 2 def 1 begincodespacerange <0000> <FFFF> endcodespacerange"
               b" 3 beginbfchar <0001> <0061> <0002> <0062> <0003> <0063> endbfchar"
@@ -108,7 +110,7 @@ objects = [
     b"<< /Type /Catalog /Pages 2 0 R >>",
     b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
     b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792]"
-    b" /Resources << /Font << /F1 5 0 R /F2 6 0 R /F3 7 0 R /F4 14 0 R /F5 17 0 R /F6 19 0 R /F7 22 0 R /F8 25 0 R >> >> /Contents 4 0 R >>",
+    b" /Resources << /Font << /F1 5 0 R /F2 6 0 R /F3 7 0 R /F4 14 0 R /F5 17 0 R /F6 19 0 R /F7 22 0 R /F8 25 0 R /F9 28 0 R >> >> /Contents 4 0 R >>",
     stream(content),
     simple_font(b"ABCDEF+Subset", 8),
     simple_font(b"GHIJKL+Subset", 9),
@@ -141,6 +143,9 @@ objects = [
     simple_font(b"YZABCD+Subset", 26),
     descriptor(b"YZABCD+Subset", 27),
     stream(emptied, b"/Length1 " + str(len(emptied)).encode() + b" "),
+    b"<< /Type /Font /Subtype /Type0 /BaseFont /STUVWX+Subset /Encoding /Identity-H"
+    b" /DescendantFonts [23 0 R] /ToUnicode 29 0 R >>",
+    stream(to_unicode_h.replace(b"<0061>", b"<0048>")),
 ]
 out = bytearray(b"%PDF-1.4\n")
 offsets = []

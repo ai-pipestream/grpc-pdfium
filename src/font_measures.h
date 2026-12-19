@@ -16,8 +16,9 @@ struct FontMeasures {
   // Zero or below.
   std::optional<double> descent;
   // How high the flat capitals rise. PDFium has no call for it, so it is
-  // measured: the top of the outline of the first flat-topped capital the
-  // font can draw (H first). One outside 0.05 to 1 of the ascent is not a
+  // measured: the height that the outlines of most of the flat-topped
+  // capitals the font draws rise to. Capitals that agree on none give none.
+  // One outside 0.05 to 1 of the ascent is not a
   // capital height, and the font has none; neither has a font that draws
   // none of those capitals (a symbol font, or a subset without them, for
   // which PDFium draws its .notdef glyph instead). Nor has a font drawn in

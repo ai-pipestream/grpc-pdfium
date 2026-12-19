@@ -63,16 +63,17 @@ double TopOf(const Outline& outline) {
   return outline.empty() ? 0 : std::ranges::max(outline, {}, &OutlinePoint::y).y;
 }
 
-// How high the font's capitals rise, in ems, or 0 when it has none. A
-// letter a font lacks is drawn as its .notdef glyph, often a box about as
-// high as a capital, and PDFium does not say so. Two things tell the box
-// from a capital:
+// How high the font's capitals rise, in ems, or 0 when that cannot be
+// told. A letter a font lacks is drawn as its .notdef glyph, often a box
+// about as high as a capital, and PDFium does not say so. Two things tell
+// the box from a capital:
 //  - Every character the font lacks is drawn as that box, so a capital
 //    drawn like two other characters is missing. One other proves nothing:
 //    PDFium looks a character that a re-encoded subset lacks up by its
 //    code, where the subset may keep the capital.
-//  - A font's flat capitals rise to one height. What most of those left
-//    rise to is the font's, whatever the first of them is drawn as.
+//  - A font's flat capitals rise to one height. What more than half of
+//    those left rise to is the font's. Without such a height there is no
+//    telling which of them are capitals.
 double CapitalTop(FPDF_FONT font) {
   const std::vector<Outline> capitals = OutlinesOf(font, kFlatCapitals);
   const std::vector<Outline> rare = OutlinesOf(font, kRarelyCarried);
@@ -91,7 +92,7 @@ double CapitalTop(FPDF_FONT font) {
         tops, [top](double other) { return std::fabs(other - top) <= kSameHeight * top; });
     if (2 * static_cast<size_t>(as_high) > tops.size()) return top;
   }
-  return tops.empty() ? 0 : tops.front();
+  return 0;
 }
 
 // Whether `font` is drawn in one of PDFium's multiple-master stand-ins,
