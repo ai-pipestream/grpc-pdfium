@@ -7,23 +7,32 @@
 
 namespace grpc_pdfium {
 
-// How high the flat capitals of a font rise, as a share of how high the
-// font reaches above the baseline (TextCell.cap_height over
-// TextCell.ascent). PDFium reports a font's ascent and descent but not its
-// capital height, so it is measured: the top of the outline of the first
-// flat-topped capital the font can draw (H first). A share outside 0.05 to
-// 1 is not a capital height, and the font has no measure; neither has a
-// font that draws none of those capitals (a symbol font, a subset without
-// them). Nor has a font drawn in a multiple-master stand-in face:
-// the process shares that face, and reading its outline would change the
-// boxes of every page read after. One instance per page; it measures each
-// font once.
-class CapitalHeights {
+// The vertical measures of a font in ems from the baseline (TextCell.ascent,
+// descent and cap_height before the size), each unset when PDFium cannot
+// read it.
+struct FontMeasures {
+  // Above zero.
+  std::optional<double> ascent;
+  // Zero or below.
+  std::optional<double> descent;
+  // How high the flat capitals rise. PDFium has no call for it, so it is
+  // measured: the top of the outline of the first flat-topped capital the
+  // font can draw (H first). One outside 0.05 to 1 of the ascent is not a
+  // capital height, and the font has none; neither has a font that draws
+  // none of those capitals (a symbol font, or a subset without them, for
+  // which PDFium draws its .notdef glyph instead). Nor has a font drawn in
+  // a multiple-master stand-in face: the process shares that face, and
+  // reading its outline would change the boxes of every page read after.
+  std::optional<double> cap_height;
+};
+
+// Reads each font once. One instance per page.
+class FontMeasuresCache {
  public:
-  std::optional<double> ShareOfAscent(FPDF_FONT font);
+  const FontMeasures& Of(FPDF_FONT font);
 
  private:
-  std::map<FPDF_FONT, std::optional<double>> shares_;
+  std::map<FPDF_FONT, FontMeasures> fonts_;
 };
 
 }  // namespace grpc_pdfium

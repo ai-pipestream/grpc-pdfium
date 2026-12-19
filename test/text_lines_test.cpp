@@ -4,6 +4,8 @@
 
 #include <cmath>
 #include <cstdio>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -168,6 +170,61 @@ void CheckCapitalsOutsideTheAscent() {
   }
 }
 
+// Subsets with a drawn .notdef, which pdfium answers for every letter the
+// font does not have (test/fixtures/make_subset_fonts_pdf.py): the box is no
+// capital, and the first capital the font does have is the one measured.
+// Then a word in vertical writing: it runs down the page, so it is on no
+// line and carries no measures, and it ends the line before it.
+void CheckSubsetFonts(const std::string& fixtures) {
+  std::ifstream file(fixtures + "/subset-fonts.pdf", std::ios::binary);
+  Check(file.good(), "subset-fonts.pdf opens");
+  const std::vector<pdfv1::TextCell> cells =
+      Cells({std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()});
+  const std::string lines = Lines(cells);
+  Check(lines == "abc@0 Iab@1 cab@- ba@2", "the lines of the subset page: got " + lines);
+  if (cells.size() != 4) return;
+  Check(Near(cells[0].ascent(), 18) && !cells[0].has_cap_height(),
+        "a subset without capitals has no capital height: got " +
+            std::to_string(cells[0].has_cap_height() ? cells[0].cap_height() : -1.0));
+  Check(cells[1].has_cap_height() && Near(cells[1].cap_height(), 14),
+        "a subset with I but no H is measured by its I: got " +
+            std::to_string(cells[1].has_cap_height() ? cells[1].cap_height() : -1.0));
+  Check(!cells[2].has_baseline() && !cells[2].has_ascent() && !cells[2].has_descent() &&
+            !cells[2].has_cap_height(),
+        "a word in vertical writing carries no measures: got descent " +
+            std::to_string(cells[2].descent()));
+}
+
+// A word pdfium joins across a line-end hyphen has a box over both lines.
+// Its font reaches no further for that.
+void CheckHyphenatedWord() {
+  const std::vector<pdfv1::TextCell> cells = Cells(
+      OnePagePdf("BT /F1 12 Tf 72 700 Td (The selec-) Tj 0 -14 Td (tion) Tj ET"));
+  Check(cells.size() == 2, "the hyphenated word is one cell: got " + Lines(cells));
+  if (cells.size() != 2) return;
+  Check(cells[1].bbox().y0() < 686 && cells[1].bbox().y1() > 700, "its box spans two lines");
+  Check(Near(cells[1].ascent(), cells[0].ascent()) && Near(cells[1].descent(), cells[0].descent()),
+        "its ascent and descent are the font's: got descent " +
+            std::to_string(cells[1].descent()) + ", want " + std::to_string(cells[0].descent()));
+}
+
+// A glyph that rises out of its font stretches the box of its word, not the
+// font: /F2 is Helvetica with a declared ascent of 600, under the top of its
+// capitals and its l but not of its x-height letters.
+void CheckGlyphAboveTheAscent() {
+  const std::string descriptor =
+      "/FontDescriptor << /Type /FontDescriptor /FontName /Helvetica /Flags 32 "
+      "/FontBBox [-166 -225 1000 931] /ItalicAngle 0 /Ascent 600 /Descent -207 /StemV 88 >>";
+  const std::vector<pdfv1::TextCell> cells =
+      Cells(OnePagePdf("BT /F2 10 Tf 72 700 Td (are all) Tj ET", "", "Helvetica", descriptor));
+  Check(cells.size() == 2, "two words: got " + Lines(cells));
+  if (cells.size() != 2) return;
+  Check(cells[1].bbox().y1() > cells[0].bbox().y1() + 0.5, "the l rises out of the font");
+  Check(Near(cells[0].ascent(), 6) && Near(cells[1].ascent(), 6),
+        "both words have the font's ascent: got " + std::to_string(cells[0].ascent()) + " and " +
+            std::to_string(cells[1].ascent()));
+}
+
 // "text x0 y0 x1 y1" of each cell.
 std::string Boxes(const std::vector<pdfv1::TextCell>& cells) {
   std::string out;
@@ -204,12 +261,19 @@ void CheckStandInFace() {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+  if (argc != 2) {
+    std::fprintf(stderr, "usage: text_lines_test FIXTURE_DIR\n");
+    return 2;
+  }
   grpc_pdfium::PdfiumEngine::InitProcess();
   CheckRule();
   CheckPages();
   CheckFontWithoutCapitals();
   CheckCapitalsOutsideTheAscent();
+  CheckSubsetFonts(argv[1]);
+  CheckHyphenatedWord();
+  CheckGlyphAboveTheAscent();
   CheckStandInFace();
   if (failures == 0) std::printf("text_lines_test: all checks passed\n");
   return failures == 0 ? 0 : 1;

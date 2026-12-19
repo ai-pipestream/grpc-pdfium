@@ -309,7 +309,8 @@ add_executable(text_lines_test
   src/utf8.cpp)
 target_include_directories(text_lines_test PRIVATE src)
 target_link_libraries(text_lines_test PRIVATE pdf_backend_proto pdfium crypto grpc_pdfium_flags)
-add_test(NAME text_lines COMMAND text_lines_test)
+add_test(NAME text_lines COMMAND text_lines_test
+  "${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures")
 
 add_executable(worker_pool_test test/worker_pool_test.cpp src/worker_pool.cpp)
 target_include_directories(worker_pool_test PRIVATE src)

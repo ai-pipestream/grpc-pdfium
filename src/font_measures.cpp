@@ -1,6 +1,8 @@
 #include "font_measures.h"
 
+#include <algorithm>
 #include <string_view>
+#include <vector>
 
 #include "fpdf_edit.h"
 
@@ -14,22 +16,43 @@ constexpr char kFlatCapitals[] = "HIEFLTZKNMXBDPRUVWY";
 // for; the ascent is asked for at this size, so it is in thousandths.
 constexpr float kUnitsPerEm = 1000.0F;
 
-// The top of the outline of `capital` in ems; nullopt when the font does
-// not draw it.
-std::optional<double> OutlineTop(FPDF_FONT font, char capital) {
+// Characters a font rarely carries without carrying every capital. A
+// letter a font does not have is drawn as its .notdef glyph, often a box
+// about as high as a capital, and PDFium does not say so. A capital drawn
+// like one of these is that glyph, not a capital.
+constexpr char kRarelyCarried[] = "~^`{|}\\";
+
+struct OutlinePoint {
+  int type = 0;
+  float x = 0;
+  float y = 0;
+  bool operator==(const OutlinePoint&) const = default;
+};
+using Outline = std::vector<OutlinePoint>;
+
+// The outline of `character`, in ems; empty when the font draws nothing.
+Outline OutlineOf(FPDF_FONT font, char character) {
+  Outline outline;
   FPDF_GLYPHPATH path =
-      FPDFFont_GetGlyphPath(font, static_cast<uint32_t>(capital), kUnitsPerEm);
-  if (path == nullptr) return std::nullopt;
-  std::optional<double> top;
+      FPDFFont_GetGlyphPath(font, static_cast<uint32_t>(character), kUnitsPerEm);
+  if (path == nullptr) return outline;
   const int count = FPDFGlyphPath_CountGlyphSegments(path);
   for (int i = 0; i < count; ++i) {
-    float x = 0;
-    float y = 0;
-    if (!FPDFPathSegment_GetPoint(FPDFGlyphPath_GetGlyphPathSegment(path, i), &x, &y)) continue;
-    if (!top.has_value() || y > *top) top = y;
+    FPDF_PATHSEGMENT segment = FPDFGlyphPath_GetGlyphPathSegment(path, i);
+    OutlinePoint point;
+    if (!FPDFPathSegment_GetPoint(segment, &point.x, &point.y)) continue;
+    point.type = FPDFPathSegment_GetType(segment);
+    outline.push_back(point);
   }
-  if (top.has_value() && !(*top > 0)) return std::nullopt;
-  return top;
+  return outline;
+}
+
+// Whether `outline` is what the font draws for a character it lacks.
+bool IsMissingGlyph(FPDF_FONT font, const Outline& outline) {
+  for (const char* rare = kRarelyCarried; *rare != '\0'; ++rare) {
+    if (OutlineOf(font, *rare) == outline) return true;
+  }
+  return false;
 }
 
 // Whether `font` is drawn in one of PDFium's multiple-master stand-ins,
@@ -44,25 +67,38 @@ bool IsSharedStandIn(FPDF_FONT font) {
   return std::string_view(name).ends_with(" MM");
 }
 
-std::optional<double> Measure(FPDF_FONT font) {
+std::optional<double> CapHeight(FPDF_FONT font, double ascent) {
   if (IsSharedStandIn(font)) return std::nullopt;
-  float ascent = 0;
-  if (!FPDFFont_GetAscent(font, kUnitsPerEm, &ascent) || !(ascent > 0)) return std::nullopt;
   for (const char* capital = kFlatCapitals; *capital != '\0'; ++capital) {
-    const std::optional<double> top = OutlineTop(font, *capital);
-    if (!top.has_value()) continue;
-    const double share = *top * kUnitsPerEm / ascent;
-    if (0.05 <= share && share <= 1.0) return share;
+    const Outline outline = OutlineOf(font, *capital);
+    if (outline.empty() || IsMissingGlyph(font, outline)) continue;
+    const double top = std::ranges::max(outline, {}, &OutlinePoint::y).y;
+    if (!(top > 0)) continue;
+    const double share = top / ascent;
+    if (0.05 <= share && share <= 1.0) return top;
     return std::nullopt;
   }
   return std::nullopt;
 }
 
+FontMeasures Measure(FPDF_FONT font) {
+  FontMeasures measures;
+  float ascent = 0;
+  float descent = 0;
+  if (!FPDFFont_GetAscent(font, kUnitsPerEm, &ascent) ||
+      !FPDFFont_GetDescent(font, kUnitsPerEm, &descent) || !(ascent > 0)) {
+    return measures;
+  }
+  measures.ascent = ascent / kUnitsPerEm;
+  if (!(descent > 0)) measures.descent = descent / kUnitsPerEm;
+  measures.cap_height = CapHeight(font, *measures.ascent);
+  return measures;
+}
+
 }  // namespace
 
-std::optional<double> CapitalHeights::ShareOfAscent(FPDF_FONT font) {
-  if (font == nullptr) return std::nullopt;
-  const auto [found, inserted] = shares_.try_emplace(font);
+const FontMeasures& FontMeasuresCache::Of(FPDF_FONT font) {
+  const auto [found, inserted] = fonts_.try_emplace(font);
   if (inserted) found->second = Measure(font);
   return found->second;
 }
