@@ -195,6 +195,7 @@ add_executable(grpc_pdfium
   src/cff_encoding.cpp
   src/glyph_name_text.cpp
   src/glyph_recovery.cpp
+  src/unmapped_characters.cpp
   src/pdfium_tier12.cpp
   src/proxy_service_impl.cpp
   src/sha256.cpp
@@ -220,6 +221,7 @@ add_executable(pdf_backend_contract_test
   src/cff_encoding.cpp
   src/glyph_name_text.cpp
   src/glyph_recovery.cpp
+  src/unmapped_characters.cpp
   src/pdfium_tier12.cpp
   src/sha256.cpp
   src/utf8.cpp)
@@ -238,6 +240,7 @@ add_executable(tier12_fixture_test
   src/cff_encoding.cpp
   src/glyph_name_text.cpp
   src/glyph_recovery.cpp
+  src/unmapped_characters.cpp
   src/pdfium_tier12.cpp
   src/sha256.cpp
   src/utf8.cpp)
@@ -254,6 +257,7 @@ add_executable(glyph_names_test
   src/cff_encoding.cpp
   src/glyph_name_text.cpp
   src/glyph_recovery.cpp
+  src/unmapped_characters.cpp
   src/pdfium_tier12.cpp
   src/sha256.cpp
   src/utf8.cpp)
@@ -270,6 +274,7 @@ add_executable(text_cells_test
   src/cff_encoding.cpp
   src/glyph_name_text.cpp
   src/glyph_recovery.cpp
+  src/unmapped_characters.cpp
   src/pdfium_tier12.cpp
   src/sha256.cpp
   src/utf8.cpp)
