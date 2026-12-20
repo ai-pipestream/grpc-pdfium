@@ -121,6 +121,12 @@ unset otherwise); under the limit the allocation fails, the worker dies,
 that call ends `UNAVAILABLE`, and the slot is respawned. The default leaves room for a 520 MiB document and a
 512 MiB raster; lower it when documents and rasters are smaller.
 
+The image sets `MALLOC_ARENA_MAX=2`, which the workers inherit. By default
+glibc opens up to eight heaps per core in each process, and each heap
+retains what its largest document needed: on a Jetson with 6 cores the
+service peaked at 982 MB with the default and 496 MB with this limit, at the
+same speed. Set it when you run the binary outside the image.
+
 The content-addressed handshake (`PdfDocument.sha256`) is served by the
 front process, which owns the client-facing wire: it verifies a supplied
 hash against the bytes (a mismatch answers `LOAD_STATUS_HASH_MISMATCH`),
