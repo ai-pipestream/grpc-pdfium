@@ -311,6 +311,7 @@ add_executable(text_lines_test
   src/glyph_recovery.cpp
   src/pdfium_tier12.cpp
   src/sha256.cpp
+  src/unmapped_characters.cpp
   src/utf8.cpp)
 target_include_directories(text_lines_test PRIVATE src)
 target_link_libraries(text_lines_test PRIVATE pdf_backend_proto pdfium crypto grpc_pdfium_flags)
