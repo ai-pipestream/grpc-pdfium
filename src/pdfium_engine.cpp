@@ -20,6 +20,7 @@
 #include "page_space.h"
 #include "glyph_recovery.h"
 #include "pdfium_tier12.h"
+#include "unmapped_characters.h"
 #include "word_breaks.h"
 #include "word_measures.h"
 
@@ -425,11 +426,13 @@ std::vector<CharPlacement> ReadPlacements(FPDF_TEXTPAGE text_page, int char_coun
 }
 
 void WarnText(uint32_t page_index, std::string message,
-              std::vector<pdfv1::ParseWarning>* warnings) {
+              std::vector<pdfv1::ParseWarning>* warnings,
+              pdfv1::ParseWarningCode code = pdfv1::PARSE_WARNING_CODE_UNSPECIFIED) {
   pdfv1::ParseWarning& warning = warnings->emplace_back();
   warning.set_page_index(page_index);
   warning.set_family(pdfv1::PDF_FAMILY_TEXT_CELLS);
   warning.set_message(std::move(message));
+  warning.set_code(code);
 }
 
 // Extracts text cells for one page at word granularity, the same shape the
@@ -487,6 +490,8 @@ void ExtractTextCells(FPDF_PAGE page, pdfv1::PageChunk* chunk,
   // code as if it were text.
   uint64_t unmapped_breaks = 0;
   uint64_t unmapped_raw = 0;
+  UnmappedCharacters unmapped(codes.size());
+  uint32_t drawn_characters = 0;
   for (int i = 0; i < char_count; ++i) {
     const unsigned int code = FPDFText_GetUnicode(text_page, i);
     const size_t at = static_cast<size_t>(i);
@@ -496,10 +501,14 @@ void ExtractTextCells(FPDF_PAGE page, pdfv1::PageChunk* chunk,
     }
     recovered[at] = recovery.Recover(text_page, i, code);
     codes[at] = recovered[at].empty() ? code : static_cast<unsigned int>(recovered[at][0]);
-    if (recovered[at].empty() && FPDFText_IsGenerated(text_page, i) != 1 &&
-        FPDFText_HasUnicodeMapError(text_page, i) == 1) {
+    const bool drawn = FPDFText_IsGenerated(text_page, i) != 1;
+    const bool lost = drawn && recovered[at].empty() &&
+                      FPDFText_HasUnicodeMapError(text_page, i) == 1;
+    if (lost) {
       ++(code < 0x20 ? unmapped_breaks : unmapped_raw);
+      unmapped.Add(i, code);
     }
+    if (lost || (drawn && !IsWordBreak(codes[at]))) ++drawn_characters;
   }
   const std::vector<CharPlacement> placements = ReadPlacements(text_page, char_count, codes);
 
@@ -576,6 +585,7 @@ void ExtractTextCells(FPDF_PAGE page, pdfv1::PageChunk* chunk,
       continue;
     }
 
+    unmapped.InCell(word_start, i, static_cast<uint32_t>(chunk->text_cells_size()));
     auto* cell = chunk->add_text_cells();
     cell->set_text(Utf16ToUtf8(word));
     auto* bbox = cell->mutable_bbox();
@@ -620,6 +630,8 @@ void ExtractTextCells(FPDF_PAGE page, pdfv1::PageChunk* chunk,
     }
     ++*cell_count;
   }
+  chunk->set_text_character_count(drawn_characters);
+  unmapped.Emit(text_page, chunk);
   FPDFText_ClosePage(text_page);
   if (unmapped_breaks > 0) {
     WarnText(page_index,
@@ -627,14 +639,14 @@ void ExtractTextCells(FPDF_PAGE page, pdfv1::PageChunk* chunk,
                  " glyph(s) drawn with a control code have no Unicode mapping "
                  "pdfium or the font's glyph names could supply; each was read "
                  "as a word break and its text is in no cell",
-             warnings);
+             warnings, pdfv1::PARSE_WARNING_CODE_UNMAPPED_CHARACTERS);
   }
   if (unmapped_raw > 0) {
     WarnText(page_index,
              std::to_string(unmapped_raw) +
                  " character(s) have no Unicode mapping; their cell text is "
                  "the raw character code and may be wrong",
-             warnings);
+             warnings, pdfv1::PARSE_WARNING_CODE_UNMAPPED_CHARACTERS);
   }
   if (boxless_words > 0) {
     WarnText(page_index,
