@@ -67,6 +67,29 @@ character code, and words with no character box. PDFium's own line-break
 hyphen stays U+FFFE inside its cell; a glyph a font draws at character
 code 2 is not taken for one.
 
+A text cell set upright along the page's x axis also says where it is on
+its printed line (`src/word_measures.*`); text that is at an angle, slanted
+or upside down, or in a vertical writing mode, does not. `TextCell.line`
+numbers the page's lines in content order: a word continues the line of the word
+before it when the two meet on one baseline and the space between them is
+at most four advances of the wider facing character (`src/text_lines.*`),
+so the dots of a leader and a label a column away are lines of their own.
+`baseline` is where the word sits, `ascent` and `descent` are what the
+font says it reaches above and below it, at the size the word is drawn,
+and `cap_height` is how high its flat capitals rise. PDFium
+has no call for a font's capital height, so it is measured from the
+outlines of the flat-topped capitals, as the height most of them rise to
+(`src/font_measures.*`); a font that draws none, or whose capitals agree on
+none, carries no `cap_height`, and the `.notdef` glyph PDFium draws
+for a letter a subset lacks is not taken for a capital.
+Nor does a font drawn in one of PDFium's multiple-master stand-in
+faces (a font the file does not embed and PDFium does not know by name)
+carry one: the process shares that face across documents and reading an
+outline sets its weight, so a Parse would return other boxes after it
+than before. For a standard font that is not embedded, the reach is that
+of the face PDFium draws it with, not the published metrics of the named
+font.
+
 What the other families leave out is said the same way, in the family and
 on the page it is about:
 
