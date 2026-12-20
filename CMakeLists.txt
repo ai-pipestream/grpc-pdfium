@@ -70,7 +70,7 @@ endif()
 # GitHub-hosted runners cannot resolve the Forgejo host, and the per-file
 # sha256 pins below verify the bytes either way.
 # ---------------------------------------------------------------------------
-set(PDF_PROTOS_COMMIT "af03ab88619d74135f29e31143a9b475c664471f"
+set(PDF_PROTOS_COMMIT "ceff9fa9cb30a015510b834026d7b84695bc4604"
     CACHE STRING "parser-protos commit the contract comes from")
 set(PDF_PROTOS_BASE_URL
     "https://raw.githubusercontent.com/ai-pipestream/parser-protos/${PDF_PROTOS_COMMIT}/proto/ai/protomolt/parse/pdf/v1"
@@ -79,7 +79,7 @@ set(PDF_PROTO_TYPES_SHA256
     "b3c327201087d3a1e4ada47a556e3688819d3deb57b2b2786f47b3e400b9801f"
     CACHE STRING "sha256 of pdf_backend_types.proto")
 set(PDF_PROTO_SERVICE_SHA256
-    "c879d73aeacb6231d3ff8737602b362144629ebeaf6e4b9ad7754c1763eaf9cb"
+    "84bd99ff51e5f07cc0770f1efb663ea89fcbc97f88462e80f1ead8b2254e2ebd"
     CACHE STRING "sha256 of pdf_backend_service.proto")
 set(PDF_PROTO_LOCAL_DIR "" CACHE PATH "directory holding the contract protos, instead of the pinned download")
 
@@ -198,6 +198,7 @@ add_executable(grpc_pdfium
   src/cff_encoding.cpp
   src/glyph_name_text.cpp
   src/glyph_recovery.cpp
+  src/unmapped_characters.cpp
   src/pdfium_tier12.cpp
   src/proxy_service_impl.cpp
   src/sha256.cpp
@@ -226,6 +227,7 @@ add_executable(pdf_backend_contract_test
   src/cff_encoding.cpp
   src/glyph_name_text.cpp
   src/glyph_recovery.cpp
+  src/unmapped_characters.cpp
   src/pdfium_tier12.cpp
   src/sha256.cpp
   src/utf8.cpp)
@@ -247,6 +249,7 @@ add_executable(tier12_fixture_test
   src/cff_encoding.cpp
   src/glyph_name_text.cpp
   src/glyph_recovery.cpp
+  src/unmapped_characters.cpp
   src/pdfium_tier12.cpp
   src/sha256.cpp
   src/utf8.cpp)
@@ -266,6 +269,7 @@ add_executable(glyph_names_test
   src/cff_encoding.cpp
   src/glyph_name_text.cpp
   src/glyph_recovery.cpp
+  src/unmapped_characters.cpp
   src/pdfium_tier12.cpp
   src/sha256.cpp
   src/utf8.cpp)
@@ -285,6 +289,7 @@ add_executable(text_cells_test
   src/cff_encoding.cpp
   src/glyph_name_text.cpp
   src/glyph_recovery.cpp
+  src/unmapped_characters.cpp
   src/pdfium_tier12.cpp
   src/sha256.cpp
   src/utf8.cpp)
@@ -306,6 +311,7 @@ add_executable(text_lines_test
   src/glyph_recovery.cpp
   src/pdfium_tier12.cpp
   src/sha256.cpp
+  src/unmapped_characters.cpp
   src/utf8.cpp)
 target_include_directories(text_lines_test PRIVATE src)
 target_link_libraries(text_lines_test PRIVATE pdf_backend_proto pdfium crypto grpc_pdfium_flags)

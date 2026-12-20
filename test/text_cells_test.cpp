@@ -143,6 +143,58 @@ void CheckUnmappedGlyphs(const std::string& dir) {
             Joined(flat_warnings));
 }
 
+// Every unmapped character is listed on its page with its place, and the
+// page says how many characters it draws.
+pdfv1::PageChunk FirstPage(const std::string& pdf) {
+  pdfv1::ParseRequest request;
+  request.mutable_document()->set_data(pdf);
+  pdfv1::PageChunk page;
+  grpc_pdfium::PdfiumEngine::Parse(request, [&](const pdfv1::ParseResponse& msg) {
+    if (msg.has_page()) page = msg.page();
+    return true;
+  });
+  return page;
+}
+
+void CheckUnmappedList(const std::string& dir) {
+  const pdfv1::PageChunk clean = FirstPage(OnePagePdf("BT /F1 12 Tf 72 700 Td (two words) Tj ET"));
+  Check(clean.unmapped_characters_size() == 0 && clean.text_character_count() == 8,
+        "a clean page lists none and counts its eight letters: got " +
+            std::to_string(clean.text_character_count()));
+
+  const pdfv1::PageChunk control = FirstPage(ReadFile(dir + "/control-glyphs.pdf"));
+  Check(control.unmapped_characters_size() == 8, "the eight control-code glyphs are listed: got " +
+                                                     std::to_string(control.unmapped_characters_size()));
+  Check(control.text_character_count() > 8, "and counted with the caption's letters");
+
+  // "ab", a glyph with no text, "cd": the glyph lies between the cells and
+  // belongs to neither.
+  const pdfv1::PageChunk between = FirstPage(OnePagePdf("BT /F1 12 Tf 72 700 Td (ab\\002cd) Tj ET"));
+  Check(between.unmapped_characters_size() == 1 && between.text_cells_size() == 2 &&
+            between.text_character_count() == 5,
+        "one unmapped character among five");
+  if (between.unmapped_characters_size() == 1) {
+    const auto& lost = between.unmapped_characters(0);
+    Check(lost.raw_code() == 2 && !lost.has_text_cell_index(), "its raw code is kept and it is in no cell");
+    if (lost.has_bbox()) {
+      Check(lost.bbox().x0() >= between.text_cells(0).bbox().x1() - 0.5 &&
+                lost.bbox().x1() <= between.text_cells(1).bbox().x0() + 0.5,
+            "its box lies between the two words");
+    }
+  }
+
+  pdfv1::ParseRequest request;
+  request.mutable_document()->set_data(ReadFile(dir + "/control-glyphs.pdf"));
+  int coded = 0;
+  grpc_pdfium::PdfiumEngine::Parse(request, [&](const pdfv1::ParseResponse& msg) {
+    for (const auto& w : msg.trailer().warnings()) {
+      coded += w.code() == pdfv1::PARSE_WARNING_CODE_UNMAPPED_CHARACTERS;
+    }
+    return true;
+  });
+  Check(coded == 1, "the warning names its kind");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -154,6 +206,7 @@ int main(int argc, char** argv) {
   CheckRule();
   CheckFixture(argv[1]);
   CheckUnmappedGlyphs(argv[1]);
+  CheckUnmappedList(argv[1]);
   if (failures == 0) std::printf("text_cells_test: all checks passed\n");
   return failures == 0 ? 0 : 1;
 }

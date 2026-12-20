@@ -69,6 +69,9 @@ void ShiftToCropSpace(const CropOrigins& origins, pdfv1::PageChunk* chunk) {
     if (cell.has_quad()) Shift(o, cell.mutable_quad());
     if (cell.has_baseline()) cell.set_baseline(cell.baseline() - o.y);
   }
+  for (auto& lost : *chunk->mutable_unmapped_characters()) {
+    if (lost.has_bbox()) Shift(o, lost.mutable_bbox());
+  }
   for (auto& image : *chunk->mutable_images()) {
     if (image.has_bbox()) Shift(o, image.mutable_bbox());
     if (image.has_quad()) Shift(o, image.mutable_quad());
