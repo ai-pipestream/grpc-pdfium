@@ -70,13 +70,13 @@ endif()
 # GitHub-hosted runners cannot resolve the Forgejo host, and the per-file
 # sha256 pins below verify the bytes either way.
 # ---------------------------------------------------------------------------
-set(PDF_PROTOS_COMMIT "e0eac2ac940d02659360856769c1354985c986df"
+set(PDF_PROTOS_COMMIT "ceff9fa9cb30a015510b834026d7b84695bc4604"
     CACHE STRING "parser-protos commit the contract comes from")
 set(PDF_PROTOS_BASE_URL
     "https://raw.githubusercontent.com/ai-pipestream/parser-protos/${PDF_PROTOS_COMMIT}/proto/ai/protomolt/parse/pdf/v1"
     CACHE STRING "base URL the contract proto files are downloaded from")
 set(PDF_PROTO_TYPES_SHA256
-    "c8a556c4f978c22f918d9dcbdb765951f591f6598cd59edef83bc75e855b2d44"
+    "b3c327201087d3a1e4ada47a556e3688819d3deb57b2b2786f47b3e400b9801f"
     CACHE STRING "sha256 of pdf_backend_types.proto")
 set(PDF_PROTO_SERVICE_SHA256
     "84bd99ff51e5f07cc0770f1efb663ea89fcbc97f88462e80f1ead8b2254e2ebd"
@@ -192,6 +192,9 @@ add_executable(grpc_pdfium
   src/pdf_backend_service_impl.cpp
   src/pdfium_engine.cpp
   src/word_breaks.cpp
+  src/text_lines.cpp
+  src/font_measures.cpp
+  src/word_measures.cpp
   src/cff_encoding.cpp
   src/glyph_name_text.cpp
   src/glyph_recovery.cpp
@@ -218,6 +221,9 @@ add_executable(pdf_backend_contract_test
   src/pdf_backend_service_impl.cpp
   src/pdfium_engine.cpp
   src/word_breaks.cpp
+  src/text_lines.cpp
+  src/font_measures.cpp
+  src/word_measures.cpp
   src/cff_encoding.cpp
   src/glyph_name_text.cpp
   src/glyph_recovery.cpp
@@ -237,6 +243,9 @@ add_executable(tier12_fixture_test
   src/pdf_backend_service_impl.cpp
   src/pdfium_engine.cpp
   src/word_breaks.cpp
+  src/text_lines.cpp
+  src/font_measures.cpp
+  src/word_measures.cpp
   src/cff_encoding.cpp
   src/glyph_name_text.cpp
   src/glyph_recovery.cpp
@@ -254,6 +263,9 @@ add_executable(glyph_names_test
   src/page_space.cpp
   src/pdfium_engine.cpp
   src/word_breaks.cpp
+  src/text_lines.cpp
+  src/font_measures.cpp
+  src/word_measures.cpp
   src/cff_encoding.cpp
   src/glyph_name_text.cpp
   src/glyph_recovery.cpp
@@ -271,6 +283,9 @@ add_executable(text_cells_test
   src/page_space.cpp
   src/pdfium_engine.cpp
   src/word_breaks.cpp
+  src/text_lines.cpp
+  src/font_measures.cpp
+  src/word_measures.cpp
   src/cff_encoding.cpp
   src/glyph_name_text.cpp
   src/glyph_recovery.cpp
@@ -281,6 +296,25 @@ add_executable(text_cells_test
 target_include_directories(text_cells_test PRIVATE src)
 target_link_libraries(text_cells_test PRIVATE pdf_backend_proto pdfium crypto grpc_pdfium_flags)
 add_test(NAME text_cells COMMAND text_cells_test
+  "${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures")
+
+add_executable(text_lines_test
+  test/text_lines_test.cpp
+  src/page_space.cpp
+  src/pdfium_engine.cpp
+  src/word_breaks.cpp
+  src/text_lines.cpp
+  src/font_measures.cpp
+  src/word_measures.cpp
+  src/cff_encoding.cpp
+  src/glyph_name_text.cpp
+  src/glyph_recovery.cpp
+  src/pdfium_tier12.cpp
+  src/sha256.cpp
+  src/utf8.cpp)
+target_include_directories(text_lines_test PRIVATE src)
+target_link_libraries(text_lines_test PRIVATE pdf_backend_proto pdfium crypto grpc_pdfium_flags)
+add_test(NAME text_lines COMMAND text_lines_test
   "${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures")
 
 add_executable(worker_pool_test test/worker_pool_test.cpp src/worker_pool.cpp)

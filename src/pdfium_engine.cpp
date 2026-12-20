@@ -22,6 +22,7 @@
 #include "pdfium_tier12.h"
 #include "unmapped_characters.h"
 #include "word_breaks.h"
+#include "word_measures.h"
 
 namespace grpc_pdfium {
 
@@ -511,6 +512,7 @@ void ExtractTextCells(FPDF_PAGE page, pdfv1::PageChunk* chunk,
   }
   const std::vector<CharPlacement> placements = ReadPlacements(text_page, char_count, codes);
 
+  WordMeasures measures;
   uint64_t boxless_words = 0;
   int start = -1;
   for (int i = 0; i <= char_count; ++i) {
@@ -601,6 +603,7 @@ void ExtractTextCells(FPDF_PAGE page, pdfv1::PageChunk* chunk,
     quad->set_x3(x0);
     quad->set_y3(y1);
 
+    measures.Fill(text_page, word_start, word_start + count - 1, placements, cell);
     cell->set_font_size(FPDFText_GetFontSize(text_page, word_start));
     // Font and render mode come from the text object that draws the word's
     // first character: the same font handle the page-object walk sees, so
