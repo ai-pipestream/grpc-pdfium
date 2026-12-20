@@ -53,7 +53,9 @@ FROM ${GRPC_PDFIUM_RUNTIME_IMAGE}
 COPY --from=build /out/lib/ /usr/local/lib/
 COPY --from=build /out/grpc_pdfium /usr/local/bin/grpc_pdfium
 
-ENV GRPC_PDFIUM_PORT=50069 \
+# MALLOC_ARENA_MAX bounds the memory each process retains (README).
+ENV MALLOC_ARENA_MAX=2 \
+    GRPC_PDFIUM_PORT=50069 \
     LD_LIBRARY_PATH=/usr/local/lib
 
 # The front spawns its workers itself and needs a writable /tmp for their
