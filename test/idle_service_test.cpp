@@ -1,8 +1,10 @@
 // The real service gives memory back: after a page of many small shapes the
-// front and its text worker return to what they held before it. Without the
-// idle trim each keeps tens of megabytes for its next allocation.
+// front and its text worker return to what they held before it, and still
+// serve. Without the idle trim they keep tens of megabytes for their next
+// allocation.
 
 #include <dirent.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <chrono>
@@ -12,12 +14,14 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include <grpcpp/grpcpp.h>
 
 #include "ai/protomolt/parse/pdf/v1/pdf_backend_service.grpc.pb.h"
 #include "front_process.h"
 #include "one_page_pdf.h"
+#include "own_allocator.h"
 
 namespace pdfv1 = ai::protomolt::parse::pdf::v1;
 
@@ -41,16 +45,22 @@ long StatusValue(pid_t pid, const std::string& name) {
   return 0;
 }
 
-// The front and its workers together, in MiB.
-long Mib(pid_t front, const std::string& name) {
-  long kib = StatusValue(front, name);
+// The front and its workers.
+std::vector<pid_t> Processes(pid_t front) {
+  std::vector<pid_t> pids{front};
   DIR* proc = opendir("/proc");
-  if (proc == nullptr) return 0;
+  if (proc == nullptr) return {};
   while (const dirent* entry = readdir(proc)) {
     const pid_t pid = std::atoi(entry->d_name);
-    if (pid > 0 && StatusValue(pid, "PPid") == front) kib += StatusValue(pid, name);
+    if (pid > 0 && StatusValue(pid, "PPid") == front) pids.push_back(pid);
   }
   closedir(proc);
+  return pids;
+}
+
+long Mib(const std::vector<pid_t>& pids, const std::string& name) {
+  long kib = 0;
+  for (const pid_t pid : pids) kib += StatusValue(pid, name);
   return kib / 1024;
 }
 
@@ -97,18 +107,28 @@ int main(int argc, char** argv) {
       return reader->Finish().ok() ? shapes : -1;
     };
     // The first call pays for what every process sets up once.
-    Check(parse(OnePagePdf("0 0 m 9 9 l S")) == 1, "a small page parses");
-    const long before = Mib(front.pid, "RssAnon");
+    const std::string small = OnePagePdf("0 0 m 9 9 l S");
+    Check(parse(small) == 1, "a small page parses");
+    const std::vector<pid_t> pids = Processes(front.pid);
+    Check(pids.size() == 3, "a front, a text worker and a render worker");
+    const long peak_before = Mib(pids, "VmHWM");
+    const long before = Mib(pids, "RssAnon");
     Check(parse(DensePdf()) == 60000, "every shape of the dense page arrives");
-    Check(Mib(front.pid, "VmHWM") > before + 100, "the dense page needs memory");
+    Check(Mib(pids, "VmHWM") > peak_before + 100, "the dense page needs memory");
+#ifndef OWN_ALLOCATOR
     long after = 0;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
     do {
       std::this_thread::sleep_for(std::chrono::milliseconds(100));
-      after = Mib(front.pid, "RssAnon");
+      after = Mib(pids, "RssAnon");
     } while (after > before + 16 && std::chrono::steady_clock::now() < deadline);
     std::printf("idle_service: %ld MiB before, %ld MiB after\n", before, after);
     Check(after <= before + 16, "the memory goes back once the service is idle");
+#endif
+    // A process that died would hold nothing either.
+    Check(waitpid(front.pid, nullptr, WNOHANG) == 0, "the front still runs");
+    Check(Processes(front.pid) == pids, "with the same workers");
+    Check(parse(small) == 1, "and still parses");
   }
   StopFront(&front);
   if (failures == 0) {
