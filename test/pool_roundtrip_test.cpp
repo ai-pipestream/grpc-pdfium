@@ -49,6 +49,7 @@
 #include <grpcpp/support/byte_buffer.h>
 
 #include "ai/protomolt/parse/pdf/v1/pdf_backend_service.grpc.pb.h"
+#include "front_process.h"
 #include "parse_stream_checks.h"
 #include "sha256.h"
 
@@ -76,41 +77,8 @@ void CheckCall(bool ok, const char* what, const grpc::Status& status) {
   }
 }
 
-// A running front process and the port it bound.
-struct Front {
-  pid_t pid = -1;
-  int port = 0;
-  int out_fd = -1;
-};
-
-// Launches the front binary on an ephemeral port with extra environment and
-// reads its listening line for the bound port.
-Front StartFront(const char* binary,
-                 const std::vector<std::pair<const char*, const char*>>& env) {
-  Front front;
-  int out_pipe[2];
-  Check(pipe(out_pipe) == 0, "stdout pipe created");
-  front.pid = fork();
-  if (front.pid == 0) {
-    dup2(out_pipe[1], STDOUT_FILENO);
-    close(out_pipe[0]);
-    close(out_pipe[1]);
-    setenv("GRPC_PDFIUM_PORT", "0", 1);
-    for (const auto& [name, value] : env) setenv(name, value, 1);
-    execl(binary, binary, static_cast<char*>(nullptr));
-    std::perror("execl front");
-    _exit(127);
-  }
-  close(out_pipe[1]);
-  front.out_fd = out_pipe[0];
-  std::string line;
-  char c = 0;
-  while (read(front.out_fd, &c, 1) == 1 && c != '\n') line.push_back(c);
-  const char* marker = "listening on 0.0.0.0:";
-  size_t pos = line.find(marker);
-  if (pos != std::string::npos) {
-    front.port = std::atoi(line.c_str() + pos + std::strlen(marker));
-  }
+Front StartFront(const char* binary, const FrontEnv& env) {
+  Front front = LaunchFront(binary, env);
   Check(front.port > 0, "front reported its bound port");
   return front;
 }
@@ -139,21 +107,6 @@ bool RefusesToStart(
   kill(pid, SIGKILL);
   waitpid(pid, &status, 0);
   return false;
-}
-
-void StopFront(Front* front) {
-  kill(front->pid, SIGTERM);
-  // The front owns worker children; give it a moment, then make sure it is
-  // gone either way.
-  int status = 0;
-  if (waitpid(front->pid, &status, WNOHANG) == 0) {
-    sleep(1);
-    if (waitpid(front->pid, &status, WNOHANG) == 0) {
-      kill(front->pid, SIGKILL);
-      waitpid(front->pid, &status, 0);
-    }
-  }
-  close(front->out_fd);
 }
 
 // The front's worker processes: its children, found through /proc.
