@@ -32,11 +32,11 @@ void Check(bool ok, const char* what) {
 }
 
 template <typename Condition>
-bool Soon(Condition&& condition) {
-  const auto deadline = std::chrono::steady_clock::now() + 30s;
+bool Soon(Condition&& condition, std::chrono::milliseconds step = 1ms, std::chrono::seconds limit = 30s) {
+  const auto deadline = std::chrono::steady_clock::now() + limit;
   while (!condition()) {
     if (std::chrono::steady_clock::now() > deadline) return false;
-    std::this_thread::sleep_for(1ms);
+    std::this_thread::sleep_for(step);
   }
   return true;
 }
@@ -102,7 +102,9 @@ void ReadsTheProcessorTimeOfTheProcess() {
   const std::clock_t start = std::clock();
   while (std::clock() - start < CLOCKS_PER_SEC / 5) {
   }
-  Check(Soon([&] { return trims >= 1; }), "a fifth of a second of real work, then a trim");
+  // Looking every millisecond is work too, and enough for a trim after a
+  // second or two.
+  Check(Soon([&] { return trims >= 1; }, 50ms, 3s), "a fifth of a second of real work, then a trim");
 }
 
 #ifndef OWN_ALLOCATOR

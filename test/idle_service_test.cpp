@@ -64,6 +64,9 @@ long Mib(const std::vector<pid_t>& pids, const std::string& name) {
   return kib / 1024;
 }
 
+// What the processes hold for themselves, in memory or swapped out.
+long HeldMib(const std::vector<pid_t>& pids) { return Mib(pids, "RssAnon") + Mib(pids, "VmSwap"); }
+
 // One page of small filled shapes, each with a colour of its own.
 std::string DensePdf() {
   std::string content;
@@ -83,6 +86,8 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "usage: %s <grpc_pdfium binary>\n", argv[0]);
     return 2;
   }
+  // With few arenas the front keeps little even without its trim.
+  unsetenv("MALLOC_ARENA_MAX");
   Front front = LaunchFront(argv[1], {{"GRPC_PDFIUM_WORKERS", "1"},
                                       {"GRPC_PDFIUM_RENDER_WORKERS", "1"},
                                       {"GRPC_PDFIUM_CACHE_MAX_DOCUMENTS", "0"}});
@@ -112,7 +117,7 @@ int main(int argc, char** argv) {
     const std::vector<pid_t> pids = Processes(front.pid);
     Check(pids.size() == 3, "a front, a text worker and a render worker");
     const long peak_before = Mib(pids, "VmHWM");
-    const long before = Mib(pids, "RssAnon");
+    const long before = HeldMib(pids);
     Check(parse(DensePdf()) == 60000, "every shape of the dense page arrives");
     Check(Mib(pids, "VmHWM") > peak_before + 100, "the dense page needs memory");
 #ifndef OWN_ALLOCATOR
@@ -120,7 +125,7 @@ int main(int argc, char** argv) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
     do {
       std::this_thread::sleep_for(std::chrono::milliseconds(100));
-      after = Mib(pids, "RssAnon");
+      after = HeldMib(pids);
     } while (after > before + 16 && std::chrono::steady_clock::now() < deadline);
     std::printf("idle_service: %ld MiB before, %ld MiB after\n", before, after);
     Check(after <= before + 16, "the memory goes back once the service is idle");
