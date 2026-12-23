@@ -36,23 +36,28 @@ void Check(bool ok, const char* what) {
   }
 }
 
-// A number from /proc/<pid>/status; 0 when the process is gone.
-long StatusValue(pid_t pid, const std::string& name) {
+// A line of /proc/<pid>/status without its name; empty when there is none.
+std::string Status(pid_t pid, const std::string& name) {
   std::ifstream status("/proc/" + std::to_string(pid) + "/status");
   for (std::string line; std::getline(status, line);) {
-    if (line.starts_with(name + ":")) return std::atol(line.c_str() + name.size() + 1);
+    if (line.starts_with(name + ":\t")) return line.substr(name.size() + 2);
   }
-  return 0;
+  return {};
 }
 
-// The front and its workers.
+long StatusValue(pid_t pid, const std::string& name) { return std::atol(Status(pid, name).c_str()); }
+
+// The front and its workers that run. One that ended keeps its entry, without
+// any memory, until the front looks after it.
 std::vector<pid_t> Processes(pid_t front) {
   std::vector<pid_t> pids{front};
   DIR* proc = opendir("/proc");
   if (proc == nullptr) return {};
   while (const dirent* entry = readdir(proc)) {
     const pid_t pid = std::atoi(entry->d_name);
-    if (pid > 0 && StatusValue(pid, "PPid") == front) pids.push_back(pid);
+    if (pid > 0 && StatusValue(pid, "PPid") == front && !Status(pid, "State").starts_with("Z")) {
+      pids.push_back(pid);
+    }
   }
   closedir(proc);
   return pids;
@@ -64,8 +69,10 @@ long Mib(const std::vector<pid_t>& pids, const std::string& name) {
   return kib / 1024;
 }
 
+#ifndef OWN_ALLOCATOR
 // What the processes hold for themselves, in memory or swapped out.
 long HeldMib(const std::vector<pid_t>& pids) { return Mib(pids, "RssAnon") + Mib(pids, "VmSwap"); }
+#endif
 
 // One page of small filled shapes, each with a colour of its own.
 std::string DensePdf() {
@@ -117,7 +124,9 @@ int main(int argc, char** argv) {
     const std::vector<pid_t> pids = Processes(front.pid);
     Check(pids.size() == 3, "a front, a text worker and a render worker");
     const long peak_before = Mib(pids, "VmHWM");
+#ifndef OWN_ALLOCATOR
     const long before = HeldMib(pids);
+#endif
     Check(parse(DensePdf()) == 60000, "every shape of the dense page arrives");
     Check(Mib(pids, "VmHWM") > peak_before + 100, "the dense page needs memory");
 #ifndef OWN_ALLOCATOR
@@ -130,10 +139,11 @@ int main(int argc, char** argv) {
     std::printf("idle_service: %ld MiB before, %ld MiB after\n", before, after);
     Check(after <= before + 16, "the memory goes back once the service is idle");
 #endif
-    // A process that died would hold nothing either.
+    // A process that ended would hold nothing either. The front starts a new
+    // worker for the next call then, so the comparison comes after one.
     Check(waitpid(front.pid, nullptr, WNOHANG) == 0, "the front still runs");
+    Check(parse(small) == 1, "it still parses");
     Check(Processes(front.pid) == pids, "with the same workers");
-    Check(parse(small) == 1, "and still parses");
   }
   StopFront(&front);
   if (failures == 0) {

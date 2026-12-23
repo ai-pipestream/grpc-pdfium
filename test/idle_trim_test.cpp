@@ -108,13 +108,16 @@ void ReadsTheProcessorTimeOfTheProcess() {
 }
 
 #ifndef OWN_ALLOCATOR
-long ResidentMib() {
+// What this process holds, in memory or swapped out.
+long HeldMib() {
   std::ifstream status("/proc/self/status");
+  long kib = 0;
   for (std::string line; std::getline(status, line);) {
-    if (line.rfind("RssAnon:", 0) == 0) return std::atol(line.c_str() + 8) / 1024;
+    if (line.starts_with("RssAnon:")) kib += std::atol(line.c_str() + 8);
+    if (line.starts_with("VmSwap:")) kib += std::atol(line.c_str() + 7);
   }
-  Check(false, "RssAnon in /proc/self/status");
-  return 0;
+  Check(kib > 0, "RssAnon in /proc/self/status");
+  return kib / 1024;
 }
 
 void TheSystemGetsTheMemoryBack() {
@@ -126,15 +129,15 @@ void TheSystemGetsTheMemoryBack() {
     block = std::make_unique<char[]>(kBlock);
     std::fill_n(block.get(), kBlock, 'x');
   }
-  const long full = ResidentMib();
+  const long full = HeldMib();
   for (std::size_t i = 0; i < blocks.size(); ++i) {
     if (i % 1000 != 999) blocks[i].reset();
   }
-  Check(full > 180 && ResidentMib() > full - 50, "glibc keeps what was freed");
+  Check(full > 180 && HeldMib() > full - 50, "glibc keeps what was freed");
   bool first = true;
   const auto worked = [&]() -> std::chrono::nanoseconds { return std::exchange(first, false) ? 0s : 1s; };
   const grpc_pdfium::IdleTrim idle_trim(1ms, worked);
-  Check(Soon([&] { return ResidentMib() < full - 150; }), "the memory goes back once the process is idle");
+  Check(Soon([&] { return HeldMib() < full - 150; }), "the memory goes back once the process is idle");
 }
 #endif
 
