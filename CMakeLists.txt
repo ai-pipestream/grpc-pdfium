@@ -187,6 +187,7 @@ target_link_libraries(pdf_backend_proto PUBLIC grpc++ grpc++_reflection libproto
 add_executable(grpc_pdfium
   src/main.cpp
   src/byte_cache.cpp
+  src/idle_trim.cpp
   src/page_space.cpp
   src/parse_stream_session.cpp
   src/pdf_backend_service_impl.cpp
@@ -317,6 +318,11 @@ target_include_directories(text_lines_test PRIVATE src)
 target_link_libraries(text_lines_test PRIVATE pdf_backend_proto pdfium crypto grpc_pdfium_flags)
 add_test(NAME text_lines COMMAND text_lines_test
   "${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures")
+
+add_executable(idle_trim_test test/idle_trim_test.cpp src/idle_trim.cpp)
+target_include_directories(idle_trim_test PRIVATE src)
+target_link_libraries(idle_trim_test PRIVATE grpc_pdfium_flags)
+add_test(NAME idle_trim COMMAND idle_trim_test)
 
 add_executable(worker_pool_test test/worker_pool_test.cpp src/worker_pool.cpp)
 target_include_directories(worker_pool_test PRIVATE src)

@@ -20,6 +20,7 @@
 #include <grpcpp/health_check_service_interface.h>
 
 #include "byte_cache.h"
+#include "idle_trim.h"
 #include "pdf_backend_service_impl.h"
 #include "pdfium_engine.h"
 #include "proxy_service_impl.h"
@@ -166,6 +167,7 @@ int RunWorker(const std::string& socket_path, int progress_fd,
     std::cerr << "worker failed to bind " << socket_path << std::endl;
     return 1;
   }
+  const grpc_pdfium::IdleTrim idle_trim;
   server->Wait();
   return 0;
 }
@@ -297,6 +299,7 @@ int RunFront() {
             << grpc_pdfium::PdfiumEngine::EngineVersion() << ", "
             << text_workers << " text workers, " << render_workers
             << " render workers)" << std::endl;
+  const grpc_pdfium::IdleTrim idle_trim;
   server->Wait();
   // The server, and its health service with it, goes before the pool.
   pool.SetHealthListener(nullptr);

@@ -75,6 +75,10 @@ list for consensus mode via `GRPARSE_PDF_BACKEND`).
   (`M_ARENA_MAX` 1, set before any thread starts): glibc's per-thread
   arenas reserve 64 MiB of address space each, and on a many-core host an
   idle worker's gRPC threads reserved over 1 GiB of the limit that way.
+- The front and every worker hand unused heap memory back once their work is
+  done (`src/idle_trim.*`): a thread looks at the process's processor time
+  once a second and calls `malloc_trim` after the first idle second. It
+  starts after `LimitWorkerMemory`, which must run before any thread.
 - The pool knows whether it can serve (`src/worker_pool.*`): a worker is up
   when its process runs and its socket answered. The front refuses to start
   (exit 1, before it binds) unless every first worker comes up. After that
