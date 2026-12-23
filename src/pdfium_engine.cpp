@@ -104,7 +104,7 @@ void LoadDocument(const pdfv1::PdfDocument& request, LoadedDocument* out) {
   const std::string& data = request.data();
   if (!HasPdfHeader(data)) {
     out->status = pdfv1::LOAD_STATUS_NOT_PDF;
-    out->detail = "no %PDF header in the first 1024 bytes";
+    out->detail = "no %PDF header that starts at byte 0 to 1024";
     return;
   }
   const char* password =

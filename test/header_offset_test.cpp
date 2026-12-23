@@ -1,7 +1,8 @@
 // A PDF whose header does not start at byte 0. The document goes through the
 // real front to its workers, by bytes and then by hash, and must give what the
 // same document gives without the leading bytes. Bytes with no header where
-// PDFium looks for one stay LOAD_STATUS_NOT_PDF.
+// PDFium looks for one stay LOAD_STATUS_NOT_PDF. PDFium itself is asked where
+// that limit is, so an upgrade that moves it fails here.
 
 #include <cstdio>
 #include <fstream>
@@ -13,6 +14,7 @@
 #include <grpcpp/grpcpp.h>
 
 #include "ai/protomolt/parse/pdf/v1/pdf_backend_service.grpc.pb.h"
+#include "fpdfview.h"
 #include "front_process.h"
 #include "sha256.h"
 
@@ -100,6 +102,16 @@ void CheckStatus(const Answers& answers, pdfv1::LoadStatus expected,
         name + ": rasters only from a document that opens");
 }
 
+// Whether PDFium opens the document with this many bytes in front of it.
+bool EngineOpens(const std::string& pdf, size_t leading_bytes) {
+  const std::string bytes = std::string(leading_bytes, '\n') + pdf;
+  FPDF_DOCUMENT document =
+      FPDF_LoadMemDocument64(bytes.data(), bytes.size(), nullptr);
+  if (document == nullptr) return false;
+  FPDF_CloseDocument(document);
+  return true;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -117,7 +129,10 @@ int main(int argc, char** argv) {
   Front front = LaunchFront(argv[1], {{"GRPC_PDFIUM_WORKERS", "1"},
                                       {"GRPC_PDFIUM_RENDER_WORKERS", "1"}});
   Check(front.port > 0, "front reported its bound port");
-  if (failures > 0) return 1;
+  if (failures > 0) {
+    StopFront(&front);
+    return 1;
+  }
   auto stub = pdfv1::PdfBackendService::NewStub(
       grpc::CreateChannel("127.0.0.1:" + std::to_string(front.port),
                           grpc::InsecureChannelCredentials()));
@@ -178,6 +193,12 @@ int main(int argc, char** argv) {
               pdfv1::LOAD_STATUS_CORRUPT, "header only");
 
   StopFront(&front);
+
+  FPDF_InitLibrary();
+  Check(EngineOpens(hello, 1024), "PDFium reads a header at byte 1024");
+  Check(!EngineOpens(hello, 1025), "PDFium reads no header at byte 1025");
+  FPDF_DestroyLibrary();
+
   if (failures == 0) std::printf("header offset test passed\n");
   return failures == 0 ? 0 : 1;
 }

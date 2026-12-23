@@ -56,7 +56,10 @@ inline Front LaunchFront(const char* binary, const FrontEnv& env) {
   return front;
 }
 
+// Does nothing for a front that did not start: kill(-1) would signal every
+// process of the user.
 inline void StopFront(Front* front) {
+  if (front->pid <= 0) return;
   kill(front->pid, SIGTERM);
   // The front owns worker children; give it a moment, then make sure it is
   // gone either way.
@@ -69,4 +72,5 @@ inline void StopFront(Front* front) {
     }
   }
   close(front->out_fd);
+  *front = Front{};
 }
