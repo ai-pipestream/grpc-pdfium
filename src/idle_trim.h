@@ -1,9 +1,9 @@
 // Hands a process's unused heap memory back to the system once its work is
 // done. glibc keeps what a program frees for its next allocation, and small
 // blocks that outlive a document keep whole pages between them: after one
-// 11-page paper with dense drawings a text worker held 290 MB of which it
-// used 5, and the front as much again. On a small board, where every
-// process and the GPU share one memory, that is what the next service lacks.
+// 11-page paper with dense drawings a text worker held 294 MB of which it
+// used 9. On a small board, where every process and the GPU share one
+// memory, that is what the next service lacks.
 #ifndef GRPC_PDFIUM_IDLE_TRIM_H_
 #define GRPC_PDFIUM_IDLE_TRIM_H_
 
@@ -18,8 +18,9 @@ namespace grpc_pdfium {
 
 // Looks once a period at the processor time the process has used. A period
 // that used almost none, after work since the last trim, is the end of that
-// work: then it trims, once. A process that stays busy is left alone, and
-// so is one that has done nothing since.
+// work: then it trims, once. A process that stays busy is left alone. One
+// that has done nothing since trims again only when its timers have added up
+// to a little work, and finds nothing.
 class IdleTrim {
  public:
   using CpuTime = std::function<std::chrono::nanoseconds()>;
@@ -33,13 +34,13 @@ class IdleTrim {
   IdleTrim& operator=(const IdleTrim&) = delete;
 
  private:
-  void Run(const std::stop_token& stop);
+  void Run(const std::stop_token& stop, std::chrono::nanoseconds at_last_trim) const;
 
   const std::chrono::milliseconds period_;
   const CpuTime cpu_time_;
   const Trim trim_;
-  std::mutex mutex_;
-  std::condition_variable_any stopped_;
+  mutable std::mutex mutex_;  // mutable, because the thread of a const one uses them
+  mutable std::condition_variable_any stopped_;
   std::jthread thread_;  // last: it uses all of the above
 };
 

@@ -324,6 +324,10 @@ target_include_directories(idle_trim_test PRIVATE src)
 target_link_libraries(idle_trim_test PRIVATE grpc_pdfium_flags)
 add_test(NAME idle_trim COMMAND idle_trim_test)
 
+add_executable(idle_service_test test/idle_service_test.cpp)
+target_link_libraries(idle_service_test PRIVATE pdf_backend_proto grpc_pdfium_flags)
+add_test(NAME idle_service COMMAND idle_service_test "$<TARGET_FILE:grpc_pdfium>")
+
 add_executable(worker_pool_test test/worker_pool_test.cpp src/worker_pool.cpp)
 target_include_directories(worker_pool_test PRIVATE src)
 target_link_libraries(worker_pool_test PRIVATE pdf_backend_proto grpc_pdfium_flags)

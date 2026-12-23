@@ -1,6 +1,6 @@
 // The idle trim: none while the process works, one when it stops, no other
 // until it has worked again, and with the real heap the memory really goes
-// back to the system.
+// back to the system. idle_service_test looks at the running service.
 
 #include <algorithm>
 #include <atomic>
@@ -16,6 +16,17 @@
 #include <vector>
 
 #include "idle_trim.h"
+
+// The sanitizers that bring an allocator of their own: malloc_trim does
+// nothing to it.
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#define OWN_ALLOCATOR
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer) || \
+    __has_feature(leak_sanitizer) || __has_feature(memory_sanitizer)
+#define OWN_ALLOCATOR
+#endif
+#endif
 
 namespace {
 
@@ -68,15 +79,31 @@ void TrimsOnceWhenTheWorkIsDone() {
   Check(Soon([&] { return trims == 2; }), "and one when that is done");
 }
 
-void LeavesAnIdleProcessAlone() {
+void LeavesAProcessWithoutWorkAlone() {
   std::atomic<int> looks{0};
   std::atomic<int> trims{0};
   const auto cpu_time = [&]() -> std::chrono::nanoseconds {
-    return std::min(++looks, 100) * 100us;  // timers and watchdogs, no call
+    ++looks;
+    return 5ms;
   };
   const grpc_pdfium::IdleTrim idle_trim(1ms, cpu_time, [&] { ++trims; });
   Check(Soon([&] { return looks >= 100; }), "it keeps looking");
-  Check(trims == 0, "10 ms of processor time in all is no work");
+  Check(trims == 0, "no trim without any work");
+}
+
+// A trim while a slow client reads leaves what the rest of the document
+// frees, and that rest is little work. The timers of an idle process add up
+// to as much in the end; that must stay rare.
+void ALittleWorkAddsUp() {
+  std::atomic<int> looks{0};
+  std::atomic<int> trims{0};
+  const auto cpu_time = [&]() -> std::chrono::nanoseconds { return ++looks * 1ms; };
+  const grpc_pdfium::IdleTrim idle_trim(1ms, cpu_time, [&] { ++trims; });
+  Check(Soon([&] { return looks >= 30; }), "it keeps looking");
+  Check(trims >= 1, "a trim for 30 ms of work in small pieces");
+  Check(Soon([&] { return trims >= 5; }), "and again");
+  const int trimmed = trims;
+  Check(trimmed * 10 <= looks, "no more than one for every 10 ms");
 }
 
 void ReadsTheProcessorTimeOfTheProcess() {
@@ -88,8 +115,7 @@ void ReadsTheProcessorTimeOfTheProcess() {
   Check(Soon([&] { return trims >= 1; }), "a fifth of a second of real work, then a trim");
 }
 
-// Not under the sanitizers that bring an allocator of their own.
-#if !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
+#ifndef OWN_ALLOCATOR
 long ResidentMib() {
   std::ifstream status("/proc/self/status");
   for (std::string line; std::getline(status, line);) {
@@ -124,9 +150,10 @@ void TheSystemGetsTheMemoryBack() {
 
 int main() {
   TrimsOnceWhenTheWorkIsDone();
-  LeavesAnIdleProcessAlone();
+  LeavesAProcessWithoutWorkAlone();
+  ALittleWorkAddsUp();
   ReadsTheProcessorTimeOfTheProcess();
-#if !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
+#ifndef OWN_ALLOCATOR
   TheSystemGetsTheMemoryBack();
 #endif
   if (failures == 0) {
