@@ -9,6 +9,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -87,11 +88,23 @@ struct LoadedDocument {
   }
 };
 
+// PDFium reads a document whose header starts at byte 0 to 1024: a byte order
+// mark, a line break or a print spooler's lines can come before it. PDFium
+// reports FPDF_ERR_FORMAT both for a missing header and for a damaged file, so
+// this check is what tells NOT_PDF from CORRUPT. It matches what PDFium
+// matches, four bytes and not the "-" after them.
+bool HasPdfHeader(std::string_view data) {
+  constexpr std::string_view kHeader = "%PDF";
+  constexpr size_t kLastHeaderStart = 1024;
+  return data.substr(0, kLastHeaderStart + kHeader.size()).find(kHeader) !=
+         std::string_view::npos;
+}
+
 void LoadDocument(const pdfv1::PdfDocument& request, LoadedDocument* out) {
   const std::string& data = request.data();
-  if (data.rfind("%PDF-", 0) != 0) {
+  if (!HasPdfHeader(data)) {
     out->status = pdfv1::LOAD_STATUS_NOT_PDF;
-    out->detail = "missing %PDF- header";
+    out->detail = "no %PDF header in the first 1024 bytes";
     return;
   }
   const char* password =

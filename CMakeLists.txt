@@ -329,3 +329,10 @@ target_link_libraries(pool_roundtrip_test PRIVATE pdf_backend_proto crypto grpc_
 add_test(NAME pool_roundtrip COMMAND pool_roundtrip_test
   "$<TARGET_FILE:grpc_pdfium>"
   "${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures/hello.pdf")
+
+add_executable(header_offset_test test/header_offset_test.cpp src/sha256.cpp)
+target_include_directories(header_offset_test PRIVATE src)
+target_link_libraries(header_offset_test PRIVATE pdf_backend_proto crypto grpc_pdfium_flags)
+add_test(NAME header_offset COMMAND header_offset_test
+  "$<TARGET_FILE:grpc_pdfium>"
+  "${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures/hello.pdf")
