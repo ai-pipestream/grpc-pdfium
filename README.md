@@ -127,6 +127,13 @@ retains what its largest document needed: on a Jetson with 6 cores the
 service peaked at 982 MB with the default and 496 MB with this limit, at the
 same speed. Set it when you run the binary outside the image.
 
+A process whose work is done hands its unused heap memory back: after a
+second that used almost no processor time, the front and each worker trim
+their heap once (`src/idle_trim.h`). A process that stays busy is left
+alone. An idle one trims again whenever its timers have added up to 10 ms of
+work; such a trim takes a fraction of a millisecond. Without the trim a worker
+keeps what its largest document needed.
+
 The content-addressed handshake (`PdfDocument.sha256`) is served by the
 front process, which owns the client-facing wire: it verifies a supplied
 hash against the bytes (a mismatch answers `LOAD_STATUS_HASH_MISMATCH`),
