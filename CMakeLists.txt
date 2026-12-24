@@ -69,18 +69,19 @@ endif()
 # The download comes from the GitHub mirror's raw URL, not git.rokkon.com:
 # GitHub-hosted runners cannot resolve the Forgejo host, and the per-file
 # sha256 pins below verify the bytes either way.
+# The pins here and the engine pins below are plain variables, not cache
+# entries: a cache entry keeps the value of the first configure, so a build
+# tree reused across a pin bump (the Dockerfile's build cache mount, a
+# developer's build directory) would quietly keep building the old contract.
+# Bump them here.
 # ---------------------------------------------------------------------------
-set(PDF_PROTOS_COMMIT "ceff9fa9cb30a015510b834026d7b84695bc4604"
-    CACHE STRING "parser-protos commit the contract comes from")
+set(PDF_PROTOS_COMMIT "ceff9fa9cb30a015510b834026d7b84695bc4604")
 set(PDF_PROTOS_BASE_URL
-    "https://raw.githubusercontent.com/ai-pipestream/parser-protos/${PDF_PROTOS_COMMIT}/proto/ai/protomolt/parse/pdf/v1"
-    CACHE STRING "base URL the contract proto files are downloaded from")
+    "https://raw.githubusercontent.com/ai-pipestream/parser-protos/${PDF_PROTOS_COMMIT}/proto/ai/protomolt/parse/pdf/v1")
 set(PDF_PROTO_TYPES_SHA256
-    "b3c327201087d3a1e4ada47a556e3688819d3deb57b2b2786f47b3e400b9801f"
-    CACHE STRING "sha256 of pdf_backend_types.proto")
+    "b3c327201087d3a1e4ada47a556e3688819d3deb57b2b2786f47b3e400b9801f")
 set(PDF_PROTO_SERVICE_SHA256
-    "84bd99ff51e5f07cc0770f1efb663ea89fcbc97f88462e80f1ead8b2254e2ebd"
-    CACHE STRING "sha256 of pdf_backend_service.proto")
+    "84bd99ff51e5f07cc0770f1efb663ea89fcbc97f88462e80f1ead8b2254e2ebd")
 set(PDF_PROTO_LOCAL_DIR "" CACHE PATH "directory holding the contract protos, instead of the pinned download")
 
 set(STAGED_PROTO_DIR "${CMAKE_CURRENT_BINARY_DIR}/proto")
@@ -119,19 +120,20 @@ configure_file("${PDF_PROTO_SRC}/pdf_backend_service.proto"
 # The PDFium engine, from the sha256-pinned prebuilt binary release
 # (bblanchon/pdfium-binaries, the pypdfium2 precedent). Non-V8, non-XFA.
 # ---------------------------------------------------------------------------
-set(PDFIUM_RELEASE "chromium/8035" CACHE STRING "pdfium-binaries release tag")
+set(PDFIUM_RELEASE "chromium/8035")
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
   set(PDFIUM_ARCH "arm64")
-  set(PDFIUM_SHA256_DEFAULT
+  set(PDFIUM_SHA256
       "10bb7728a5268593a31c2024e0e57ea26b73b7a54195054f43d2ad0869d55a48")
 else()
   set(PDFIUM_ARCH "x64")
-  set(PDFIUM_SHA256_DEFAULT
+  set(PDFIUM_SHA256
       "2e6db042dd2cff2d5247023dbec6c7ebb800042ce83c835d6468d45229669bd4")
 endif()
-set(PDFIUM_SHA256 "${PDFIUM_SHA256_DEFAULT}" CACHE STRING "sha256 of the pdfium prebuilt tarball")
 string(REPLACE "/" "%2F" PDFIUM_RELEASE_ESCAPED "${PDFIUM_RELEASE}")
-set(PDFIUM_TGZ "${CMAKE_CURRENT_BINARY_DIR}/pdfium-linux-${PDFIUM_ARCH}.tgz")
+# Named after the release, so a release bump does not take the old tarball.
+string(REPLACE "/" "-" PDFIUM_RELEASE_NAME "${PDFIUM_RELEASE}")
+set(PDFIUM_TGZ "${CMAKE_CURRENT_BINARY_DIR}/pdfium-${PDFIUM_RELEASE_NAME}-linux-${PDFIUM_ARCH}.tgz")
 if(NOT EXISTS "${PDFIUM_TGZ}")
   file(DOWNLOAD
     "https://github.com/bblanchon/pdfium-binaries/releases/download/${PDFIUM_RELEASE_ESCAPED}/pdfium-linux-${PDFIUM_ARCH}.tgz"
